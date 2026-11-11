@@ -1,7 +1,9 @@
 """
-- 실행:   pip install pygame   →   python room_only_img.py
+- 실행:   pip install pygame   →   python MyLittleProfessor.py
 - 이미지: 이 파일과 같은 폴더의 img 폴더(하위 폴더별로 분류) 안 PNG 를 pygame.image.load("img/폴더/파일명.png") 로 불러옵니다.
 - 조작:   P 키 = 캐릭터 켜기/끄기,  F1 = 이동 가능 범위 표시,  ESC = 종료
+- 버튼:   화면 오른쪽 위 '출근하기' 버튼(또는 G 키) = 미니게임 선택 창 열기 (◀ ▶ / 방향키 / 드래그로 넘기기, 카드 클릭 또는 Enter = 시작, ESC = 닫기)
+          게임 안에서 ESC(타이틀/결과 화면) = 선택 창으로 복귀. 게임 목록은 아래 MINIGAMES 에서 설정
 """
 import heapq
 import math
@@ -285,6 +287,167 @@ IMG_KEY = {
     'glass': 1.05,
 }
 
+# ----------------------------------------------------------------------------
+# 미니게임 (출근하기 버튼 → 미니게임 선택 창)
+#   MINIGAMES : 선택 창의 칸 목록. dict = 게임, None = 빈 칸(준비 중).
+#     card   : img/mini_game_menu/ 안의 카드 이미지 이름   dir : 게임 폴더   module : 실행할 파일 이름(.py 제외)
+#   새 게임을 넣으려면 빈 칸(None) 대신 dict 를 쓰고, img/mini_game_menu/<card>.png 를 만들어 두면 됨.
+#   게임 파일은 Game(screen) 클래스와 W, H 를 가져야 하고 handle(e)/update(dt)/draw() 를 제공해야 함.
+# ----------------------------------------------------------------------------
+MINIGAMES = [
+    {"card": "card_match", "dir": os.path.join("mini_games", "card_match"), "module": "card_match",
+     "caption": "Lab Card Match"},
+    None, None, None, None, None,
+]
+WORK_BTN_POS = (W - 190, 20)                             # 출근하기 버튼 왼쪽 위 좌표
+
+
+def play_minigame(screen, entry):
+    """같은 창 안에서 미니게임 실행. 게임 안에서 ESC(타이틀/결과 화면)를 누르면 선택 창으로 돌아옴.
+    반환: (screen, 프로그램 전체 종료 여부)"""
+    import importlib
+    room_dir = os.getcwd()
+    folder = os.path.abspath(entry["dir"])
+    if not os.path.exists(os.path.join(folder, entry["module"] + ".py")):
+        print("[미니게임] %s 폴더에서 %s.py 를 찾을 수 없습니다" % (entry["dir"], entry["module"]), file=sys.stderr)
+        return screen, False
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    mod = importlib.import_module(entry["module"])
+    os.chdir(folder)                                     # 게임이 img/... 상대경로로 이미지를 읽도록
+    quit_all = False
+    try:
+        pygame.display.set_caption(entry.get("caption", "Mini Game"))
+        gscreen = pygame.display.set_mode((mod.W, mod.H))    # 게임도 방과 같은 1100x720 이라 창 크기는 그대로
+        game = mod.Game(gscreen)
+        clock = pygame.time.Clock()
+        running = True
+        while running:
+            dt = min(clock.tick(FPS) / 1000.0, 0.05)
+            for e in pygame.event.get():
+                if e.type == pygame.QUIT:
+                    running, quit_all = False, True
+                elif not game.handle(e):
+                    running = False
+            game.update(dt)
+            game.draw()
+            pygame.display.flip()
+    finally:
+        os.chdir(room_dir)
+    pygame.display.set_caption("Isometric Room")
+    return pygame.display.set_mode((W, H)), quit_all
+
+
+class MiniGameMenu:
+    """미니게임 선택 창: 카드가 옆으로 슬라이드됨 (◀ ▶ 버튼 / 방향키 / 마우스 드래그 / 휠)"""
+    CW, CH, GAP = 250, 380, 28                 # 카드 크기와 간격
+    X0, Y = 90, 185                            # 첫 카드 왼쪽 위 좌표(스크롤 0 일 때)
+    DRAG_PX = 8                                # 이만큼 넘게 움직이면 클릭이 아니라 드래그
+
+    def __init__(self):
+        L = lambda n: pygame.image.load("img/mini_game_menu/" + n + ".png").convert_alpha()
+        self.bg = L("menu_bg")
+        self.arrow_l, self.arrow_r = L("arrow_left"), L("arrow_right")
+        self.close_img = L("close")
+        self.dot_on, self.dot_off = L("dot_on"), L("dot_off")
+        self.cards = [L(g["card"] if g else "card_empty") for g in MINIGAMES]
+        self.pitch = self.CW + self.GAP
+        n = len(MINIGAMES)
+        self.max_scroll = max(0.0, self.X0 * 2 + n * self.CW + (n - 1) * self.GAP - W)
+        self.scroll = self.target = 0.0
+        self.down = None                       # 마우스를 누른 위치 (드래그 판정용)
+        self.moved = 0
+        self.rect_l = self.arrow_l.get_rect(topleft=(10, 330))
+        self.rect_r = self.arrow_r.get_rect(topleft=(W - 74, 330))
+        self.rect_close = self.close_img.get_rect(topleft=(W - 76, 22))
+
+    # -- 위치 계산 --
+    def card_rect(self, i):
+        return pygame.Rect(round(self.X0 + i * self.pitch - self.scroll), self.Y, self.CW, self.CH)
+
+    def snap(self):
+        self.target = min(self.max_scroll, max(0.0, round(self.scroll / self.pitch) * self.pitch))
+
+    def shift(self, n):
+        k = round(self.target / self.pitch) + n
+        self.target = min(self.max_scroll, max(0.0, k * self.pitch))
+
+    def current(self):
+        return round(self.target / self.pitch)
+
+    def card_at(self, pos):
+        for i in range(len(MINIGAMES)):
+            if self.card_rect(i).collidepoint(pos):
+                return i
+        return None
+
+    # -- 입력: 반환값 None / "close" / "quit" / ("play", 게임 dict) --
+    def handle(self, e):
+        if e.type == pygame.QUIT:
+            return "quit"
+        if e.type == pygame.KEYDOWN:
+            if e.key == pygame.K_ESCAPE:
+                return "close"
+            if e.key == pygame.K_LEFT:
+                self.shift(-1)
+            elif e.key == pygame.K_RIGHT:
+                self.shift(1)
+            elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
+                g = MINIGAMES[min(self.current(), len(MINIGAMES) - 1)]
+                if g:
+                    return ("play", g)
+        elif e.type == pygame.MOUSEWHEEL:
+            self.shift(-e.y)
+        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            self.down, self.moved = e.pos, 0
+        elif e.type == pygame.MOUSEMOTION and self.down is not None and e.buttons[0]:
+            self.moved += abs(e.rel[0])
+            if self.moved > self.DRAG_PX:                       # 드래그: 카드가 손가락/마우스를 따라 움직임
+                self.scroll = min(self.max_scroll + 80, max(-80.0, self.scroll - e.rel[0]))
+                self.target = self.scroll
+        elif e.type == pygame.MOUSEBUTTONUP and e.button == 1 and self.down is not None:
+            self.down = None
+            if self.moved > self.DRAG_PX:
+                self.snap()                                      # 놓으면 가장 가까운 칸에 맞춤
+            elif self.rect_close.collidepoint(e.pos):
+                return "close"
+            elif self.rect_l.collidepoint(e.pos) and self.target > 0:
+                self.shift(-1)
+            elif self.rect_r.collidepoint(e.pos) and self.target < self.max_scroll:
+                self.shift(1)
+            else:
+                i = self.card_at(e.pos)
+                if i is not None and MINIGAMES[i]:
+                    return ("play", MINIGAMES[i])
+        return None
+
+    def update(self, dt):
+        if self.down is None or self.moved <= self.DRAG_PX:
+            self.scroll += (self.target - self.scroll) * min(1.0, dt * 12)
+
+    def draw(self, screen):
+        screen.blit(self.bg, (0, 0))
+        mouse = pygame.mouse.get_pos()
+        for i, img in enumerate(self.cards):
+            r = self.card_rect(i)
+            if r.right < 0 or r.left > W:
+                continue
+            if MINIGAMES[i] and r.collidepoint(mouse) and self.moved <= self.DRAG_PX:     # 게임 카드는 올리면 살짝 커짐
+                img = pygame.transform.smoothscale(img, (round(self.CW * 1.05), round(self.CH * 1.05)))
+                r = img.get_rect(center=r.center)
+            screen.blit(img, r)
+        if self.target > 0:
+            screen.blit(self.arrow_l, self.rect_l)
+        if self.target < self.max_scroll:
+            screen.blit(self.arrow_r, self.rect_r)
+        screen.blit(self.close_img, self.rect_close)
+        pages = int(math.ceil(self.max_scroll / self.pitch)) + 1
+        cur = min(pages - 1, max(0, round(self.scroll / self.pitch)))
+        x0 = W // 2 - pages * 11
+        for i in range(pages):
+            screen.blit(self.dot_on if i == cur else self.dot_off, (x0 + i * 22, 600))
+
+
 CHARA_SIZE = (18, 34)          # chara_*.png 한 장의 크기
 FACINGS = ("down", "left", "right", "up")   # chara_방향_단계.png (단계 0/1/2)
 
@@ -302,6 +465,10 @@ class Room:
                 self.img_chara[(facing, step)] = pygame.transform.scale(
                     spr, (round(CHARA_SIZE[0] * SPR_SCALE), round(CHARA_SIZE[1] * SPR_SCALE)))
         self.img_shadow = pygame.image.load("img/character/shadow.png").convert_alpha()
+        self.btn_img = pygame.image.load("img/ui/button/work.png").convert_alpha()             # 출근하기 버튼
+        self.btn_hover = pygame.image.load("img/ui/button/work_hover.png").convert_alpha()
+        self.btn_rect = pygame.Rect(WORK_BTN_POS, self.btn_img.get_size())
+        self.menu = None                                                        # 미니게임 선택 창 (열려 있을 때만)
         self.person = Person()
         self.show_person = SHOW_PERSON
         self.debug = False
@@ -346,6 +513,10 @@ class Room:
             fn()
         if self.debug:
             self.draw_debug(screen)
+        hover = self.btn_rect.collidepoint(pygame.mouse.get_pos())
+        screen.blit(self.btn_hover if hover else self.btn_img, self.btn_rect)      # 출근하기 버튼
+        if self.menu:
+            self.menu.draw(screen)                                                 # 미니게임 선택 창 (맨 위)
 
 
 def main():
@@ -359,6 +530,19 @@ def main():
     while running:
         dt = min(clock.tick(FPS) / 1000.0, 0.05)
         for e in pygame.event.get():
+            if room.menu:                                         # 미니게임 선택 창이 열려 있으면 입력은 그쪽으로
+                act = room.menu.handle(e)
+                if act == "quit":
+                    running = False
+                elif act == "close":
+                    room.menu = None
+                elif act:                                         # ("play", 게임)
+                    screen, quit_all = play_minigame(screen, act[1])
+                    room.menu.down = None
+                    if quit_all:
+                        running = False
+                    break                                         # 게임 중에 쌓인 이벤트는 버림
+                continue
             if e.type == pygame.QUIT:
                 running = False
             elif e.type == pygame.KEYDOWN:
@@ -368,7 +552,14 @@ def main():
                     room.debug = not room.debug
                 elif e.key == pygame.K_p:
                     room.show_person = not room.show_person
+                elif e.key == pygame.K_g:
+                    room.menu = MiniGameMenu()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                if room.btn_rect.collidepoint(e.pos):
+                    room.menu = MiniGameMenu()
         room.update(dt)
+        if room.menu:
+            room.menu.update(dt)
         room.draw(screen)
         pygame.display.flip()
     pygame.quit()
