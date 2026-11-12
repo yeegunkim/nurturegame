@@ -10,7 +10,7 @@ import pygame
 
 W, H = 1100, 720
 IMAGE_DIR = Path(__file__).resolve().parent / "image"
-PROFESSOR_RUN_RECORD_PATH = IMAGE_DIR / "professor_run_record.json"
+PROFESSOR_RUN_RECORD_PATH = Path(__file__).resolve().parent / "professor_run_record.json"
 CHARACTER_DIR = Path(__file__).resolve().parents[2] / "img" / "character"
 
 
