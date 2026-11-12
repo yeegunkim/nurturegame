@@ -297,6 +297,9 @@ IMG_KEY = {
 MINIGAMES = [
     {"card": "card_match", "dir": os.path.join("mini_games", "card_match"), "module": "card_match",
      "caption": "Lab Card Match"},
+
+    {"card": "professor_run", "dir": os.path.join("mini_games", "mini_이은솔"), "module": "professor_run", 
+     "caption": "교수님의 월급 루팡"},
     None, None, None, None, None,
 ]
 WORK_BTN_POS = (W - 190, 20)                             # 출근하기 버튼 왼쪽 위 좌표
