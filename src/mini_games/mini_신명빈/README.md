@@ -1,8 +1,9 @@
-# nurturegame
+
 
 2026년도 2학기 | 파이썬응용 | 최웅교수님
 팀 프로젝트
-# -*- coding: utf-8 -*-
+
+[기말고사.py.py](https://github.com/user-attachments/files/34733168/py.py)# -*- coding: utf-8 -*-
 import tkinter as tk
 from tkinter import messagebox
 import random
@@ -248,6 +249,8 @@ def hide_intro():
 root.after(1500, hide_intro)
 root.after(1600, game_loop)
 root.mainloop()
+
+
 
 
 미니게임 이름: 핑퐁게임
