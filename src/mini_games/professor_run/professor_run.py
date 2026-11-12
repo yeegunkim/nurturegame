@@ -88,7 +88,7 @@ def _professor_run_assets(game):
                     str(CHARACTER_DIR / ("chara_%s_%d.png" % (facing, frame)))
                 ).convert_alpha()
                 game._professor_run_character_sprites[(facing, frame)] = (
-                    pygame.transform.smoothscale(sprite, (81, 153)))
+                    pygame.transform.scale(sprite, (81, 153)))
         shadow = pygame.image.load(str(CHARACTER_DIR / "shadow.png")).convert_alpha()
         game._professor_run_shadow = pygame.transform.smoothscale(shadow, (76, 24))
     except (FileNotFoundError, pygame.error) as exc:
