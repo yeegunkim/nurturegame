@@ -22,6 +22,7 @@ import pygame
 # ──────────────────────────────────────────────────────────────
 W, H = 1100, 720
 FPS = 60
+MOUSE_VISIBLE = False        # MyLittleProfessor 에서 실행될 때 마우스 커서를 숨김 (망치가 대신 표시됨)
 STAGE_TIME = 20.0            # 한 구간 시간(초)
 MAX_HEARTS = 3               # 구간마다 지급되는 하트
 WRONG_CLICK_COSTS_HEART = True   # 빈 땅을 잘못 쳤을 때 하트 감소 (False 로 바꾸면 놓친 두더지만 감소)

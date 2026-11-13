@@ -300,7 +300,10 @@ MINIGAMES = [
 
     {"card": "professor_run", "dir": os.path.join("mini_games", "professor_run"), "module": "professor_run", 
      "caption": "교수님의 월급 루팡"},
-    None, None, None, None, None,
+
+    {"card": "dudazi", "dir": os.path.join("mini_games", "dudazi"), "module": "whack_a_mole",
+     "caption": "두더지 잡기"},
+    None, None, None, None,
 ]
 WORK_BTN_POS = (W - 190, 20)                             # 출근하기 버튼 왼쪽 위 좌표
 
@@ -321,6 +324,7 @@ def play_minigame(screen, entry):
     quit_all = False
     try:
         pygame.display.set_caption(entry.get("caption", "Mini Game"))
+        pygame.mouse.set_visible(getattr(mod, "MOUSE_VISIBLE", True))   # 게임이 MOUSE_VISIBLE = False 로 커서를 숨길 수 있음
         gscreen = pygame.display.set_mode((mod.W, mod.H))    # 게임도 방과 같은 1100x720 이라 창 크기는 그대로
         game = mod.Game(gscreen)
         clock = pygame.time.Clock()
@@ -330,12 +334,15 @@ def play_minigame(screen, entry):
             for e in pygame.event.get():
                 if e.type == pygame.QUIT:
                     running, quit_all = False, True
-                elif not game.handle(e):
+                elif game.handle(e) is False:                # 명확하게 False 를 돌려줄 때만 종료 (None 은 "계속"으로 처리)
                     running = False
+            if getattr(game, "running", True) is False:      # 게임이 self.running = False 로 끝내는 방식도 지원
+                running = False
             game.update(dt)
             game.draw()
             pygame.display.flip()
     finally:
+        pygame.mouse.set_visible(True)                       # 방/선택 창에서는 항상 커서 표시
         os.chdir(room_dir)
     pygame.display.set_caption("Isometric Room")
     return pygame.display.set_mode((W, H)), quit_all
@@ -354,6 +361,8 @@ class MiniGameMenu:
         self.close_img = L("close")
         self.dot_on, self.dot_off = L("dot_on"), L("dot_off")
         self.cards = [L(g["card"] if g else "card_empty") for g in MINIGAMES]
+        self.cards = [c if c.get_size() == (self.CW, self.CH) else pygame.transform.smoothscale(c, (self.CW, self.CH))
+                      for c in self.cards]                  # 카드 이미지 크기가 달라도 250x380 으로 맞춤
         self.pitch = self.CW + self.GAP
         n = len(MINIGAMES)
         self.max_scroll = max(0.0, self.X0 * 2 + n * self.CW + (n - 1) * self.GAP - W)
