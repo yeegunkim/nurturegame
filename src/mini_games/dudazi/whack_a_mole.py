@@ -20,7 +20,7 @@ import pygame
 # ──────────────────────────────────────────────────────────────
 #  설정
 # ──────────────────────────────────────────────────────────────
-W, H = 1280, 720
+W, H = 1100, 720
 FPS = 60
 STAGE_TIME = 20.0            # 한 구간 시간(초)
 MAX_HEARTS = 3               # 구간마다 지급되는 하트
@@ -30,11 +30,11 @@ BANNER_TIME = 2.7            # '스피드 업!!' 연출 시간
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ASSET_DIR = os.path.join(BASE_DIR, "assets")
 
-# 땅굴 위치 (cx, 두더지가 잘려 보일 기준선 y, 흙더미 너비, 줄)  — 배경 이미지를 1280 폭으로 가운데 크롭한 좌표
+# 땅굴 위치 (cx, 두더지가 잘려 보일 기준선 y, 흙더미 너비, 줄)  — 배경 이미지(1100x720)에 맞춘 좌표
 HOLES = [
-    (401, 217, 195, 0), (640, 217, 195, 0), (875, 217, 195, 0),
-    (325, 403, 228, 1), (641, 403, 228, 1), (956, 403, 228, 1),
-    (252, 642, 300, 2), (636, 642, 300, 2), (1030, 642, 300, 2),
+    (311, 217, 195, 0), (550, 217, 195, 0), (785, 217, 195, 0),
+    (235, 403, 228, 1), (551, 403, 228, 1), (866, 403, 228, 1),
+    (162, 642, 300, 2), (546, 642, 300, 2), (940, 642, 300, 2),
 ]
 CHAR_WIDTH_RATIO = 0.56      # 흙더미 너비 대비 캐릭터 너비
 
@@ -990,7 +990,7 @@ class Game:
                   (255, 226, 110), anchor="midright", ow=2)
 
     def draw_timer(self, surf):
-        x, y, w, h = 400, 22, 560, 32
+        x, y, w, h = 410, 22, 370, 32
         if self.state in ("ready", "title"):
             frac = 1.0
         elif self.state == "banner":
@@ -1024,11 +1024,11 @@ class Game:
         draw_text(surf, "{:,}".format(self.score), 28, (112, cy), (255, 255, 255), anchor="midleft", ow=2, scale=bump)
         total = self.hits + self.misses
         acc = int(100 * self.hits / total) if total else 100
-        draw_text(surf, "HIT %d   MISS %d   정확도 %d%%" % (self.hits, self.misses, acc), 22, (330, cy),
+        draw_text(surf, "HIT %d   MISS %d   정확도 %d%%" % (self.hits, self.misses, acc), 22, (300, cy),
                   (200, 210, 225), anchor="midleft", ow=2)
         if self.combo >= 2:
             cs = 1.0 + 0.08 * math.sin(self.clock_t * 14)
-            draw_text(surf, "COMBO x%d" % self.combo, 28, (W // 2 + 120, cy), (130, 255, 190), ow=2, scale=cs)
+            draw_text(surf, "COMBO x%d" % self.combo, 28, (W // 2 + 150, cy), (130, 255, 190), ow=2, scale=cs)
         reward = 20 * (self.level + 1)
         draw_text(surf, "구간 클리어 보상", 22, (W - 150, cy), (170, 180, 200), anchor="midright", ow=2)
         draw_coin(surf, W - 128, cy, 12)
@@ -1042,11 +1042,9 @@ class Game:
     def draw_title(self, surf):
         self.dim(surf, 110)
         bob = math.sin(self.clock_t * 3) * 8
-        draw_text(surf, "두더지 잡기!", 130, (W // 2, 190 + bob), (255, 236, 80), outline=(120, 40, 20), ow=6)
+        draw_text(surf, "최웅 잡기!", 130, (W // 2, 190 + bob), (255, 236, 80), outline=(120, 40, 20), ow=6)
         draw_text(surf, "WHACK  A  MOLE", 40, (W // 2, 285), (255, 255, 255), outline=(30, 80, 30), ow=3)
-        lines = ["땅굴에서 튀어나오는 두더지를 망치로 잡아라!",
-                 "20초마다 스피드 업 — 구간 클리어마다 코인 20 · 40 · 60 …",
-                 "구간마다 하트 3개 · 놓치거나 헛스윙하면 하트가 깎여요"]
+        lines = ["땅굴에서 튀어나오는 최웅을 망치로 잡아라!"]
         for i, t in enumerate(lines):
             draw_text(surf, t, 30, (W // 2, 360 + i * 42), (240, 245, 250), ow=2)
         if int(self.clock_t * 2) % 2 == 0:
