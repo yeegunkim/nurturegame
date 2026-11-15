@@ -1,164 +1,298 @@
+
 # -*- coding: utf-8 -*-
-import tkinter as tk
-from tkinter import messagebox
+
+import pygame
 import random
+import sys
 from pathlib import Path
 
-# 이미지 파일은 이 파이썬 파일과 같은 폴더에 있어야 합니다.
+# 이미지 파일 경로
 BASE_DIR = Path(__file__).resolve().parent
 BACKGROUND_FILE = BASE_DIR / "kangnam_campus_bg.png"
 PROFESSOR_FILE = BASE_DIR / "professor_pixel.png"
 
-# 게임 화면 설정
-WIDTH = 900
-HEIGHT = 620
+# 화면 설정
+WIDTH = 1100
+HEIGHT = 720
+
 PADDLE_W = 150
 PADDLE_H = 18
 BALL_SIZE = 72
 
-root = tk.Tk()
-root.title("강남대학교 교수님 핑퐁")
-root.resizable(False, False)
+pygame.init()
 
-# 이미지 파일 불러오기
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("강남대학교 교수님 핑퐁")
+
+clock = pygame.time.Clock()
+
+# 폰트
 try:
-    bg_photo = tk.PhotoImage(file=str(BACKGROUND_FILE))
-    professor_photo = tk.PhotoImage(file=str(PROFESSOR_FILE))
-except tk.TclError as e:
-    messagebox.showerror(
-        "이미지 파일 오류",
-        "이미지 파일을 찾을 수 없습니다.\n"
-        "kangnam_campus_bg.png와 professor_pixel.png가\n"
-        "파이썬 파일과 같은 폴더에 있는지 확인하세요.\n\n"
-        f"오류 내용: {e}"
+    font = pygame.font.SysFont("malgungothic", 24, bold=True)
+    small_font = pygame.font.SysFont("malgungothic", 18)
+    title_font = pygame.font.SysFont("malgungothic", 32, bold=True)
+    level_font = pygame.font.SysFont("malgungothic", 48, bold=True)
+except:
+    font = pygame.font.Font(None, 30)
+    small_font = pygame.font.Font(None, 24)
+    title_font = pygame.font.Font(None, 40)
+    level_font = pygame.font.Font(None, 55)
+
+# 이미지 불러오기
+try:
+    background = pygame.image.load(
+        str(BACKGROUND_FILE)
+    ).convert()
+
+    background = pygame.transform.scale(
+        background, (WIDTH, HEIGHT)
     )
-    root.destroy()
-    raise SystemExit
 
-canvas = tk.Canvas(
-    root, width=WIDTH, height=HEIGHT,
-    highlightthickness=0, bg="#b8ddff"
-)
-canvas.pack()
+    professor = pygame.image.load(
+        str(PROFESSOR_FILE)
+    ).convert_alpha()
 
-# 배경 이미지
-canvas.create_image(0, 0, image=bg_photo, anchor="nw")
+    professor = pygame.transform.smoothscale(
+        professor, (BALL_SIZE, BALL_SIZE)
+    )
 
-# 게임 상태 및 공의 시작 위치
+except pygame.error as e:
+    pygame.quit()
+    raise SystemExit(f"이미지 파일 오류: {e}")
+
+
+# 색상
+WHITE = (255, 255, 255)
+DARK = (20, 37, 54)
+YELLOW = (255, 237, 156)
+GOLD = (255, 200, 50)
+ORANGE = (255, 140, 40)
+
+
+# 게임 상태
 score = 0
+coins = 0
+difficulty = 1
+
 running = True
+game_started = False
+game_over = False
+
+# 난이도 상승 안내 시간
+level_up_until = 0
+
+# 자동 시작 시간
+start_time = pygame.time.get_ticks()
+
+# 공 위치 및 속도
 ball_x = WIDTH / 2
 ball_y = HEIGHT / 2
+
 ball_dx = random.choice([-4.0, 4.0])
 ball_dy = 4.5
 
 # 패들 위치
 paddle_x = WIDTH / 2
-paddle_y = HEIGHT - 48
+paddle_y = HEIGHT - 55
 
-# 상단 점수판
-canvas.create_rectangle(0, 0, WIDTH, 60, fill="#142536", outline="")
-score_text = canvas.create_text(
-    22, 30, anchor="w", text="점수: 0",
-    fill="white", font=("맑은 고딕", 18, "bold")
-)
-canvas.create_text(
-    WIDTH - 18, 30, anchor="e",
-    text="마우스 또는 ← → 키로 패들 이동",
-    fill="white", font=("맑은 고딕", 12)
-)
 
-# 패들
-paddle = canvas.create_rectangle(
-    paddle_x - PADDLE_W / 2, paddle_y - PADDLE_H / 2,
-    paddle_x + PADDLE_W / 2, paddle_y + PADDLE_H / 2,
-    fill="#173d5c", outline="white", width=3
-)
+def draw_text(text, font_type, color, x, y, center=False):
+    image = font_type.render(text, True, color)
+    rect = image.get_rect()
 
-# 교수님 캐릭터 이미지가 공 역할을 합니다.
-ball = canvas.create_image(ball_x, ball_y, image=professor_photo)
+    if center:
+        rect.center = (x, y)
+    else:
+        rect.topleft = (x, y)
 
-# 시작 안내 및 게임 오버 안내창
-message_bg = canvas.create_rectangle(
-    230, 245, 670, 375, fill="#142536",
-    outline="white", width=2, state="hidden"
-)
-message = canvas.create_text(
-    WIDTH / 2, 290, text="", fill="white",
-    font=("맑은 고딕", 22, "bold"),
-    justify="center", state="hidden"
-)
-hint = canvas.create_text(
-    WIDTH / 2, 335, text="", fill="#ffed9c",
-    font=("맑은 고딕", 12), state="hidden"
-)
+    screen.blit(image, rect)
+
+
+def draw_message(title, detail):
+    overlay = pygame.Surface(
+        (WIDTH, HEIGHT), pygame.SRCALPHA
+    )
+    overlay.fill((0, 0, 0, 90))
+    screen.blit(overlay, (0, 0))
+
+    pygame.draw.rect(
+        screen, DARK,
+        (300, 275, 500, 150),
+        border_radius=15
+    )
+
+    pygame.draw.rect(
+        screen, WHITE,
+        (300, 275, 500, 150),
+        2, border_radius=15
+    )
+
+    draw_text(
+        title, title_font, WHITE,
+        WIDTH / 2, 325, center=True
+    )
+
+    draw_text(
+        detail, small_font, YELLOW,
+        WIDTH / 2, 375, center=True
+    )
+
+
+def draw_game():
+    screen.blit(background, (0, 0))
+
+    # 상단 점수판
+    pygame.draw.rect(
+        screen, DARK, (0, 0, WIDTH, 65)
+    )
+
+    draw_text(
+        f"점수: {score}",
+        font, WHITE, 22, 17
+    )
+
+    draw_text(
+        f"코인: {coins}",
+        font, GOLD, 180, 17
+    )
+
+    draw_text(
+        f"난이도: {difficulty}단계",
+        font, ORANGE, 340, 17
+    )
+
+    draw_text(
+        "마우스 또는 ← → 키로 패들 이동",
+        small_font, WHITE,
+        WIDTH - 330, 22
+    )
+
+    # 패들
+    paddle_rect = pygame.Rect(
+        paddle_x - PADDLE_W / 2,
+        paddle_y - PADDLE_H / 2,
+        PADDLE_W,
+        PADDLE_H
+    )
+
+    pygame.draw.rect(
+        screen, (23, 61, 92),
+        paddle_rect, border_radius=8
+    )
+
+    pygame.draw.rect(
+        screen, WHITE,
+        paddle_rect, 3, border_radius=8
+    )
+
+    # 교수님 공
+    ball_rect = professor.get_rect(
+        center=(int(ball_x), int(ball_y))
+    )
+
+    screen.blit(professor, ball_rect)
+
+    # 시작 안내
+    if not game_started and not game_over:
+        draw_message(
+            "강남대 교수님 핑퐁!",
+            "잠시 후 게임이 자동으로 시작됩니다."
+        )
+
+    # 난이도 상승 안내
+    if (
+        game_started
+        and not game_over
+        and pygame.time.get_ticks() < level_up_until
+    ):
+        draw_text(
+            "난이도 UP!",
+            level_font,
+            GOLD,
+            WIDTH / 2,
+            HEIGHT / 2 - 100,
+            center=True
+        )
+
+        draw_text(
+            f"{difficulty}단계 진입!",
+            font,
+            WHITE,
+            WIDTH / 2,
+            HEIGHT / 2 - 50,
+            center=True
+        )
+
+    # 게임 오버
+    if game_over:
+        draw_message(
+            f"게임 오버! 최종 점수: {score}",
+            f"획득 코인: {coins} | R 키로 재시작"
+        )
+
 
 def move_paddle(x):
-    """패들을 화면 안에서 좌우로 이동합니다."""
     global paddle_x
-    paddle_x = max(PADDLE_W / 2, min(WIDTH - PADDLE_W / 2, x))
-    canvas.coords(
-        paddle,
-        paddle_x - PADDLE_W / 2, paddle_y - PADDLE_H / 2,
-        paddle_x + PADDLE_W / 2, paddle_y + PADDLE_H / 2
+
+    paddle_x = max(
+        PADDLE_W / 2,
+        min(WIDTH - PADDLE_W / 2, x)
     )
 
-def mouse_move(event):
-    if running:
-        move_paddle(event.x)
 
-def left_key(event):
-    if running:
-        move_paddle(paddle_x - 40)
+def reset_game():
+    global score, ball_x, ball_y
+    global ball_dx, ball_dy
+    global paddle_x, game_over, game_started
+    global difficulty, level_up_until
 
-def right_key(event):
-    if running:
-        move_paddle(paddle_x + 40)
+    score = 0
+    difficulty = 1
 
-canvas.bind("<Motion>", mouse_move)
-root.bind("<Left>", left_key)
-root.bind("<Right>", right_key)
+    # 코인은 유지
+    ball_x = WIDTH / 2
+    ball_y = HEIGHT / 2
 
-def show_message(title, detail):
-    canvas.itemconfigure(message, text=title, state="normal")
-    canvas.itemconfigure(message_bg, state="normal")
-    canvas.itemconfigure(hint, text=detail, state="normal")
-    canvas.tag_raise(message_bg)
-    canvas.tag_raise(message)
-    canvas.tag_raise(hint)
+    ball_dx = random.choice([-4.0, 4.0])
+    ball_dy = 4.5
 
-def game_over():
-    global running
-    running = False
-    show_message(
-        f"게임 오버!\n최종 점수: {score}",
-        "R 키 또는 다시 시작 버튼을 누르세요"
-    )
+    paddle_x = WIDTH / 2
 
-def game_loop():
-    global ball_x, ball_y, ball_dx, ball_dy, score
+    game_over = False
+    game_started = True
+    level_up_until = 0
 
-    if not running:
+
+def update_game():
+    global ball_x, ball_y
+    global ball_dx, ball_dy
+    global score, coins, game_over
+    global difficulty, level_up_until
+
+    if not game_started or game_over:
         return
 
+    # 공 이동
     ball_x += ball_dx
     ball_y += ball_dy
+
     half = BALL_SIZE / 2
 
-    # 화면 좌우 벽에 닿으면 방향을 바꿉니다.
+    # 좌우 벽 충돌
     if ball_x - half <= 0:
         ball_x = half
         ball_dx = abs(ball_dx)
+
     elif ball_x + half >= WIDTH:
         ball_x = WIDTH - half
         ball_dx = -abs(ball_dx)
 
-    # 화면 위쪽에 닿으면 아래로 튕깁니다.
-    if ball_y - half <= 62:
-        ball_y = 62 + half
+    # 위쪽 벽 충돌
+    if ball_y - half <= 65:
+        ball_y = 65 + half
         ball_dy = abs(ball_dy)
 
-    # 패들과 공이 닿았는지 확인합니다.
+    # 패들 충돌 판정
     paddle_left = paddle_x - PADDLE_W / 2
     paddle_right = paddle_x + PADDLE_W / 2
 
@@ -169,78 +303,150 @@ def game_loop():
         and paddle_left <= ball_x <= paddle_right
     ):
         ball_y = paddle_y - PADDLE_H / 2 - half
+
         ball_dy = -abs(ball_dy)
 
-        # 패들의 중앙에서 얼마나 벗어났는지에 따라 공의 방향을 조절합니다.
-        offset = (ball_x - paddle_x) / (PADDLE_W / 2)
+        # 패들 위치에 따라 공 방향 변경
+        offset = (
+            ball_x - paddle_x
+        ) / (PADDLE_W / 2)
+
         ball_dx += offset * 1.5
 
-        # 점수가 올라갈 때마다 공의 속도를 조금씩 높입니다.
+        # 점수 및 코인 증가
+        score += 1
+        coins += 1
+
+        # 기본 속도 증가
         ball_dx *= 1.04
         ball_dy *= 1.04
 
-        # 공의 최대 속도를 제한합니다.
-        max_speed = 12
-        current_speed = (ball_dx ** 2 + ball_dy ** 2) ** 0.5
+        # 10점마다 난이도 상승
+        if score % 10 == 0:
+
+            difficulty += 1
+
+            # 난이도 상승 시 공 속도 추가 증가
+            ball_dx *= 1.12
+            ball_dy *= 1.12
+
+            # 난이도 UP 문구 표시 시간
+            level_up_until = (
+                pygame.time.get_ticks() + 1500
+            )
+
+        # 최대 속도 제한
+        max_speed = 16
+
+        current_speed = (
+            ball_dx ** 2 + ball_dy ** 2
+        ) ** 0.5
+
         if current_speed > max_speed:
-            ball_dx = ball_dx / current_speed * max_speed
-            ball_dy = ball_dy / current_speed * max_speed
+            ball_dx = (
+                ball_dx / current_speed * max_speed
+            )
 
-        score += 1
-        canvas.itemconfigure(score_text, text=f"점수: {score}")
+            ball_dy = (
+                ball_dy / current_speed * max_speed
+            )
 
-    # 공이 화면 아래로 떨어지면 게임이 끝납니다.
+    # 공이 아래로 떨어지면 게임 종료
     if ball_y - half > HEIGHT:
-        game_over()
-        return
+        game_over = True
 
-    canvas.coords(ball, ball_x, ball_y)
-    root.after(16, game_loop)
 
-def reset_game():
-    global score, ball_x, ball_y, ball_dx, ball_dy, running
+# 게임 메인 루프
+while running:
 
-    score = 0
-    ball_x = WIDTH / 2
-    ball_y = HEIGHT / 2
-    ball_dx = random.choice([-4.0, 4.0])
-    ball_dy = 4.5
-    running = True
+    clock.tick(60)
 
-    canvas.itemconfigure(score_text, text="점수: 0")
-    canvas.itemconfigure(message_bg, state="hidden")
-    canvas.itemconfigure(message, state="hidden")
-    canvas.itemconfigure(hint, state="hidden")
+    # 1.5초 후 자동 시작
+    if (
+        not game_started
+        and not game_over
+        and pygame.time.get_ticks() - start_time >= 1500
+    ):
+        game_started = True
 
-    move_paddle(WIDTH / 2)
-    canvas.coords(ball, ball_x, ball_y)
-    game_loop()
+    # 이벤트 처리
+    for event in pygame.event.get():
 
-def restart_key(event):
-    if not running:
-        reset_game()
+        if event.type == pygame.QUIT:
+            running = False
 
-root.bind("r", restart_key)
-root.bind("R", restart_key)
+        # 마우스 이동
+        if event.type == pygame.MOUSEMOTION:
+            if game_started and not game_over:
+                move_paddle(event.pos[0])
 
-button = tk.Button(
-    root, text="다시 시작", command=reset_game,
-    font=("맑은 고딕", 10, "bold")
-)
-button.pack(pady=5)
+        # 키보드
+        if event.type == pygame.KEYDOWN:
 
-# 게임 시작 안내
-show_message(
-    "강남대 교수님 핑퐁!",
-    "마우스로 패들을 움직여 공을 받아보세요."
-)
+            if event.key == pygame.K_LEFT:
+                move_paddle(paddle_x - 40)
 
-def hide_intro():
-    if running and score == 0:
-        canvas.itemconfigure(message_bg, state="hidden")
-        canvas.itemconfigure(message, state="hidden")
-        canvas.itemconfigure(hint, state="hidden")
+            elif event.key == pygame.K_RIGHT:
+                move_paddle(paddle_x + 40)
 
-root.after(1500, hide_intro)
-root.after(1600, game_loop)
-root.mainloop()
+            elif event.key == pygame.K_r:
+                if game_over:
+                    reset_game()
+
+        # 마우스 클릭
+        if event.type == pygame.MOUSEBUTTONDOWN:
+
+            if game_over:
+                button_rect = pygame.Rect(
+                    WIDTH / 2 - 75,
+                    445,
+                    150,
+                    45
+                )
+
+                if button_rect.collidepoint(event.pos):
+                    reset_game()
+
+    # 방향키 이동
+    keys = pygame.key.get_pressed()
+
+    if game_started and not game_over:
+
+        if keys[pygame.K_LEFT]:
+            move_paddle(paddle_x - 7)
+
+        if keys[pygame.K_RIGHT]:
+            move_paddle(paddle_x + 7)
+
+    # 게임 업데이트
+    update_game()
+
+    # 화면 그리기
+    draw_game()
+
+    # 다시 시작 버튼
+    if game_over:
+
+        button_rect = pygame.Rect(
+            WIDTH / 2 - 75,
+            445,
+            150,
+            45
+        )
+
+        pygame.draw.rect(
+            screen, (35, 110, 160),
+            button_rect, border_radius=8
+        )
+
+        draw_text(
+            "다시 시작",
+            small_font, WHITE,
+            WIDTH / 2, 467, center=True
+        )
+
+    pygame.display.flip()
+
+
+pygame.quit()
+sys.exit()
