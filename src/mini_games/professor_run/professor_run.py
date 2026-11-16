@@ -309,13 +309,11 @@ def _professor_run_draw(game):
         if game._professor_run_spawn <= 0:
             difficulty = game._professor_run_difficulty_level
             if not game._professor_run_hazard_batch:
-                batch_size = min(max(1, difficulty), len(game._professor_run_hazards))
-                hazard_indices = random.sample(
-                    range(len(game._professor_run_hazards)), batch_size)
-                if (hazard_indices[0] == game._professor_run_last_hazard_index
-                        and len(hazard_indices) > 1):
-                    hazard_indices[0], hazard_indices[1] = hazard_indices[1], hazard_indices[0]
-                elif hazard_indices[0] == game._professor_run_last_hazard_index:
+                batch_size = 2 + difficulty
+                hazard_indices = random.choices(
+                    range(len(game._professor_run_hazards)), k=batch_size)
+                if (len(game._professor_run_hazards) > 1
+                        and hazard_indices[0] == game._professor_run_last_hazard_index):
                     alternatives = [index for index in range(len(game._professor_run_hazards))
                                     if index != game._professor_run_last_hazard_index]
                     hazard_indices[0] = random.choice(alternatives)
@@ -326,7 +324,7 @@ def _professor_run_draw(game):
             size = random.randint(54, 72)
             image = pygame.transform.smoothscale(image, (size, size))
             x = random.uniform(75, W - 75)
-            speed = random.uniform(220, 260) + difficulty * 80
+            speed = random.uniform(280, 320) + difficulty * 120
             game._professor_run_items.append([image, x, -size, size, speed])
             if game._professor_run_hazard_batch:
                 game._professor_run_spawn = max(
