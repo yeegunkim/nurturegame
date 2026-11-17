@@ -289,9 +289,9 @@ IMG_KEY = {
 
 # ----------------------------------------------------------------------------
 # 미니게임 (출근하기 버튼 → 미니게임 선택 창)
-#   MINIGAMES : 선택 창의 칸 목록. dict = 게임, None = 빈 칸(준비 중).
+#   MINIGAMES : 선택 창의 칸 목록. 항목 하나 = 게임 하나(dict).
 #     card   : img/mini_game_menu/ 안의 카드 이미지 이름   dir : 게임 폴더   module : 실행할 파일 이름(.py 제외)
-#   새 게임을 넣으려면 빈 칸(None) 대신 dict 를 쓰고, img/mini_game_menu/<card>.png 를 만들어 두면 됨.
+#   새 게임을 넣으려면 목록에 dict 를 추가하고, img/mini_game_menu/<card>.png 를 만들어 두면 됨.
 #   게임 파일은 Game(screen) 클래스와 W, H 를 가져야 하고 handle(e)/update(dt)/draw() 를 제공해야 함.
 # ----------------------------------------------------------------------------
 MINIGAMES = [
@@ -364,7 +364,7 @@ class MiniGameMenu:
         self.arrow_l, self.arrow_r = L("arrow_left"), L("arrow_right")
         self.close_img = L("close")
         self.dot_on, self.dot_off = L("dot_on"), L("dot_off")
-        self.cards = [L(g["card"] if g else "card_empty") for g in MINIGAMES]
+        self.cards = [L(g["card"]) for g in MINIGAMES]
         self.cards = [c if c.get_size() == (self.CW, self.CH) else pygame.transform.smoothscale(c, (self.CW, self.CH))
                       for c in self.cards]                  # 카드 이미지 크기가 달라도 250x380 으로 맞춤
         self.pitch = self.CW + self.GAP
@@ -409,9 +409,7 @@ class MiniGameMenu:
             elif e.key == pygame.K_RIGHT:
                 self.shift(1)
             elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
-                g = MINIGAMES[min(self.current(), len(MINIGAMES) - 1)]
-                if g:
-                    return ("play", g)
+                return ("play", MINIGAMES[min(self.current(), len(MINIGAMES) - 1)])
         elif e.type == pygame.MOUSEWHEEL:
             self.shift(-e.y)
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
@@ -433,7 +431,7 @@ class MiniGameMenu:
                 self.shift(1)
             else:
                 i = self.card_at(e.pos)
-                if i is not None and MINIGAMES[i]:
+                if i is not None:
                     return ("play", MINIGAMES[i])
         return None
 
@@ -448,7 +446,7 @@ class MiniGameMenu:
             r = self.card_rect(i)
             if r.right < 0 or r.left > W:
                 continue
-            if MINIGAMES[i] and r.collidepoint(mouse) and self.moved <= self.DRAG_PX:     # 게임 카드는 올리면 살짝 커짐
+            if r.collidepoint(mouse) and self.moved <= self.DRAG_PX:     # 게임 카드는 올리면 살짝 커짐
                 img = pygame.transform.smoothscale(img, (round(self.CW * 1.05), round(self.CH * 1.05)))
                 r = img.get_rect(center=r.center)
             screen.blit(img, r)
