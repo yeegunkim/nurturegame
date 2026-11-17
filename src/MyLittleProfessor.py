@@ -306,7 +306,8 @@ MINIGAMES = [
 
     {"card": "pingpong", "dir": os.path.join("mini_games", "pingpong"), "module": "pingpong",
      "caption": "핑퐁"},
-    None,                                                  # 5번째 칸: 빈 칸(준비 중)
+    {"card": "professor_escape", "dir": os.path.join("mini_games", "professor_escape"), "module": "professor_escape",
+     "caption": "교수님 탈출"},
 ]
 WORK_BTN_POS = (W - 190, 20)                             # 출근하기 버튼 왼쪽 위 좌표
 
