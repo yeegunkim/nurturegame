@@ -290,8 +290,8 @@ IMG_KEY = {
 # ----------------------------------------------------------------------------
 # 미니게임 (출근하기 버튼 → 미니게임 선택 창)
 #   MINIGAMES : 선택 창의 칸 목록. 항목 하나 = 게임 하나(dict).
-#     card   : img/mini_game_menu/ 안의 카드 이미지 이름   dir : 게임 폴더   module : 실행할 파일 이름(.py 제외)
-#   새 게임을 넣으려면 목록에 dict 를 추가하고, img/mini_game_menu/<card>.png 를 만들어 두면 됨.
+#     card   : img/ui/mini_game_menu/ 안의 카드 이미지 이름   dir : 게임 폴더   module : 실행할 파일 이름(.py 제외)
+#   새 게임을 넣으려면 목록에 dict 를 추가하고, img/ui/mini_game_menu/<card>.png 를 만들어 두면 됨.
 #   게임 파일은 Game(screen) 클래스와 W, H 를 가져야 하고 handle(e)/update(dt)/draw() 를 제공해야 함.
 # ----------------------------------------------------------------------------
 MINIGAMES = [
@@ -354,22 +354,21 @@ def play_minigame(screen, entry):
 
 class MiniGameMenu:
     """미니게임 선택 창: 카드가 옆으로 슬라이드됨 (◀ ▶ 버튼 / 방향키 / 마우스 드래그 / 휠)"""
-    CW, CH, GAP = 250, 380, 28                 # 카드 크기와 간격
+    CW, CH, GAP = 304, 380, 28                 # 카드(썸네일) 크기와 간격
     X0, Y = 90, 185                            # 첫 카드 왼쪽 위 좌표(스크롤 0 일 때)
     DRAG_PX = 8                                # 이만큼 넘게 움직이면 클릭이 아니라 드래그
 
     def __init__(self):
-        L = lambda n: pygame.image.load("img/mini_game_menu/" + n + ".png").convert_alpha()
+        L = lambda n: pygame.image.load("img/ui/mini_game_menu/" + n + ".png").convert_alpha()
         self.bg = L("menu_bg")
         self.arrow_l, self.arrow_r = L("arrow_left"), L("arrow_right")
         self.close_img = L("close")
         self.dot_on, self.dot_off = L("dot_on"), L("dot_off")
-        self.cards = [L(g["card"]) for g in MINIGAMES]
-        self.cards = [c if c.get_size() == (self.CW, self.CH) else pygame.transform.smoothscale(c, (self.CW, self.CH))
-                      for c in self.cards]                  # 카드 이미지 크기가 달라도 250x380 으로 맞춤
+        self.cards = [L(g["card"]) for g in MINIGAMES]            # 썸네일 PNG 는 CW x CH (304x380) 크기로 만들어 두면 됨
         self.pitch = self.CW + self.GAP
         n = len(MINIGAMES)
-        self.max_scroll = max(0.0, self.X0 * 2 + n * self.CW + (n - 1) * self.GAP - W)
+        end = max(0.0, self.X0 * 2 + n * self.CW + (n - 1) * self.GAP - W)      # 맨 끝 카드까지 보이는 스크롤 양
+        self.max_scroll = (end // self.pitch) * self.pitch                      # 카드 한 칸 단위로 맞춤 (마지막 칸 어중간한 이동 제거)
         self.scroll = self.target = 0.0
         self.down = None                       # 마우스를 누른 위치 (드래그 판정용)
         self.moved = 0
