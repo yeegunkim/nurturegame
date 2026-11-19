@@ -2,6 +2,7 @@
 - 실행:   pip install pygame   →   python MyLittleProfessor.py
 - 이미지: 이 파일과 같은 폴더의 img 폴더(하위 폴더별로 분류) 안 PNG 를 pygame.image.load("img/폴더/파일명.png") 로 불러옵니다.
 - 조작:   P 키 = 캐릭터 켜기/끄기,  F1 = 이동 가능 범위 표시,  ESC = 종료
+- 집 선택: 출근하기 버튼 아래 '집 선택' 버튼을 누르면 왼쪽에 목록(반지하 / 아파트 / 주택)이 펼쳐짐 (숫자키 1 / 2 / 3 도 가능).  선택한 집은 save.json 에 저장되어 다음 실행 때 그대로 열림
 - 버튼:   화면 오른쪽 위 '출근하기' 버튼(또는 G 키) = 미니게임 선택 창 열기 (◀ ▶ / 방향키 / 드래그로 넘기기, 카드 클릭 또는 Enter = 시작, ESC = 닫기)
           게임 안에서 ESC(타이틀/결과 화면) = 선택 창으로 복귀. 게임 목록은 아래 MINIGAMES 에서 설정
 """
@@ -27,18 +28,7 @@ OX = W // 2                # 방 기준점(가장 뒤쪽 모서리): 가로는 �
 OY = H // 2 - ((NX + NY) * TH // 2 + FLOOR_T - WALL_H) // 2
 SPR_SCALE = 2.5            # 캐릭터 도트를 몇 배로 키워서 그릴지
 SHOW_PERSON = True
-PART_H = 36                # 욕실 칸막이 높이(px, 낮게 잘라 내부가 보이게)
 MIRROR_Z0, MIRROR_H = 48, 47   # 욕실 거울: 아래쪽 높이 / 키 (세면대 수전 위에 오도록 낮춤)
-GLASS_KEY = 1.05           # 샤워부스 유리 그리기 순서: 샤워 바닥판(1.0) 바로 위. 세면대·변기(2.2)와 사람(x+y)이 유리 위에 그려짐
-
-IVORY_L = (243, 238, 220)  # 왼쪽 벽
-IVORY_R = (252, 249, 235)  # 오른쪽 벽
-WOOD = (232, 196, 150)     # 나무 마루
-WOOD_D = (160, 112, 74)
-WOOD_L = (200, 150, 100)
-CAB = (236, 236, 240)
-CAB_TOP = (205, 210, 218)
-
 
 
 def iso(x, y, z=0.0):
@@ -46,16 +36,14 @@ def iso(x, y, z=0.0):
     return (OX + (x - y) * TW / 2, OY + (x + y) * TH / 2 - z)
 
 
-def shade(c, f):
-    return tuple(max(0, min(255, int(v * f))) for v in c)
 OBST = {                         # 이동 불가 영역 (x0, y0, x1, y1)
     "bed":      (3.45, 0.15, 4.85, 2.55),
     "toilet":   (1.55, 0.08, 2.05, 0.75),
     "sink":     (0.08, 1.55, 0.60, 2.15),
     "shower":   (0.05, 0.05, 1.25, 1.25),
-    "wallA":    (2.40, 0.00, 2.50, 2.50),
-    "wallB1":   (0.00, 2.40, 1.00, 2.50),
-    "wallB2":   (2.00, 2.40, 2.50, 2.50),
+    "wallA":    (2.35, 0.00, 2.55, 2.55),
+    "wallB1":   (0.00, 2.35, 1.00, 2.55),
+    "wallB2":   (2.00, 2.35, 2.55, 2.55),
     "counter":  (0.08, 3.00, 0.78, 5.00),
     "fridge":   (0.08, 5.10, 0.80, 5.80),
     "dining":   (1.50, 3.50, 2.30, 4.30),
@@ -236,14 +224,14 @@ IMG_POS = {
     'toilet': (588, 298),
     'sink': (450, 296),
     'shower_base': (492, 179),
-    'wall_0': (641, 310),
-    'wall_1': (617, 322),
-    'wall_2': (593, 334),
-    'wall_3': (569, 346),
-    'wall_4': (545, 358),
-    'wall_5': (430, 310),
-    'wall_6': (454, 322),
-    'wall_7': (526, 358),
+    'wall_bj_0': (639, 305),
+    'wall_bj_1': (615, 317),
+    'wall_bj_2': (591, 329),
+    'wall_bj_3': (567, 341),
+    'wall_bj_4': (540, 353),
+    'wall_bj_5': (428, 305),
+    'wall_bj_6': (452, 317),
+    'wall_bj_7': (524, 353),
     'glass': (490, 203),
 }
 
@@ -257,14 +245,14 @@ IMG_DIR = {                   # img 폴더 안의 하위 폴더
     'sink': 'furniture/bathroom',
     'shower_base': 'furniture/bathroom',
     'glass': 'furniture/bathroom',
-    'wall_0': 'background/partition',
-    'wall_1': 'background/partition',
-    'wall_2': 'background/partition',
-    'wall_3': 'background/partition',
-    'wall_4': 'background/partition',
-    'wall_5': 'background/partition',
-    'wall_6': 'background/partition',
-    'wall_7': 'background/partition',
+    'wall_bj_0': 'background/partition',
+    'wall_bj_1': 'background/partition',
+    'wall_bj_2': 'background/partition',
+    'wall_bj_3': 'background/partition',
+    'wall_bj_4': 'background/partition',
+    'wall_bj_5': 'background/partition',
+    'wall_bj_6': 'background/partition',
+    'wall_bj_7': 'background/partition',
 }
 
 IMG_KEY = {
@@ -276,16 +264,212 @@ IMG_KEY = {
     'toilet': 2.2,
     'sink': 2.2,
     'shower_base': 1.0,
-    'wall_0': 2.7,
-    'wall_1': 3.2,
-    'wall_2': 3.7,
-    'wall_3': 4.2,
-    'wall_4': 4.7,
-    'wall_5': 2.7,
-    'wall_6': 3.2,
-    'wall_7': 4.7,
+    'wall_bj_0': 2.7,
+    'wall_bj_1': 3.2,
+    'wall_bj_2': 3.7,
+    'wall_bj_3': 4.2,
+    'wall_bj_4': 4.7,
+    'wall_bj_5': 2.7,
+    'wall_bj_6': 3.2,
+    'wall_bj_7': 4.7,
     'glass': 1.05,
 }
+
+# ----------------------------------------------------------------------------
+# 집(방) 종류: 반지하(원룸) / 아파트(투룸) / 주택(쓰리룸, 준비 중)
+#   집마다 방 크기·배경화면·가구 배치·이동 불가 영역이 다르며, apply_house() 가 위의 전역값(NX, NY, OX, OY, OBST, IMG_*)을 통째로 바꿔 끼움.
+#   depth = "key"  : 가구마다 IMG_KEY 숫자로 그리는 순서를 정함 (반지하 방식)
+#   depth = "rect" : 가구가 차지한 영역(x0,y0,x1,y1)끼리 앞뒤를 계산해서 정함 (긴 칸막이가 있는 아파트용)
+# ----------------------------------------------------------------------------
+APT_ITEMS = [          # (이름, 그릴 왼쪽 위 좌표, 바닥 차지 영역 x0,y0,x1,y1, 그리기 방식)
+    ('wall_bedroom_1', (416, 296), (4.3, 0, 4.5, 3.6), 'sorted'),
+    ('wall_bedroom_2', (348, 404), (4.3, 4.5, 4.5, 5), 'sorted'),
+    ('wall_bath_1', (435, 378), (4.5, 3.2, 6.5, 3.4), 'sorted'),
+    ('wall_bath_2', (579, 450), (7.5, 3.2, 7.9, 3.4), 'sorted'),
+    ('wall_bath_3', (598, 378), (7.7, 0, 7.9, 3.2), 'sorted'),
+    ('shower_base', (540, 227), (4.55, 0.05, 5.75, 1.25), 'sorted'),
+    ('glass', (538, 251), (4.55, 0.05, 5.75, 1.25), 'sorted'),
+    ('toilet', (484, 356), (4.58, 1.95, 5.25, 2.45), 'sorted'),
+    ('sink', (512, 337), (4.58, 1.25, 5.1, 1.85), 'sorted'),
+    ('fridge', (630, 383), (8.08, 2.2, 8.8, 2.9), 'sorted'),
+    ('dining', (727, 463), (9.5, 1.5, 10.3, 2.3), 'sorted'),
+    ('chair', (711, 481), (9.7, 2.45, 10.1, 2.85), 'sorted'),
+    ('bed', (288, 213), (0.15, 0.7, 2.55, 2.1), 'sorted'),
+    ('kitchen_a', (660, 285), (8.0, 0, 8.7, 2.2), 'sorted'),
+    ('kitchen_b', (766, 297), (8.7, 0, 10.4, 0.7), 'sorted'),
+]
+
+APT_OBST = {
+    "bed":      (0.10, 0.65, 2.60, 2.15),
+    "wallA1":   (4.30, 0.00, 4.50, 3.60),       # 침실 | 욕실·거실 칸막이 (문 틈 y 3.6~4.5)
+    "wallA2":   (4.30, 4.50, 4.50, 5.00),
+    "wallB1":   (4.50, 3.20, 6.50, 3.40),       # 욕실 앞벽 (문 틈 x 6.5~7.5)
+    "wallB2":   (7.50, 3.20, 7.90, 3.40),
+    "wallB3":   (7.70, 0.00, 7.90, 3.20),       # 욕실 오른쪽 벽
+    "shower":   (4.55, 0.05, 5.75, 1.25),
+    "sink":     (4.58, 1.25, 5.10, 1.85),
+    "toilet":   (4.58, 1.95, 5.25, 2.45),
+    "kitchenA": (8.00, 0.00, 8.70, 2.20),       # ㄱ자 주방 (세로 다리)
+    "kitchenB": (8.70, 0.00, 10.40, 0.70),      # ㄱ자 주방 (가로 다리, 싱크대)
+    "fridge":   (8.08, 2.20, 8.80, 2.90),
+    "dining":   (9.50, 1.50, 10.30, 2.30),
+    "chair":    (9.70, 2.45, 10.10, 2.85),
+}
+
+HOUSE_ITEMS = [          # 주택(쓰리룸): (이름, 그릴 왼쪽 위 좌표, 바닥 차지 영역, 그리기 방식)
+    ('wall_bath_front', (492, 249), (3.0, 0.0, 3.2, 3.2), 'sorted'),
+    ('wall_bath_side_1', (348, 249), (0.0, 3.0, 1.0, 3.2), 'sorted'),
+    ('wall_bath_side_2', (444, 297), (2.0, 3.0, 3.0, 3.2), 'sorted'),
+    ('wall_room_a', (272, 287), (0.0, 4.6, 3.6, 4.8), 'sorted'),
+    ('wall_room_a2', (492, 398), (4.6, 4.6, 5.2, 4.8), 'sorted'),
+    ('wall_room_mid', (368, 412), (5.2, 4.6, 5.4, 8.0), 'sorted'),
+    ('wall_room_b', (531, 417), (5.4, 4.6, 8.4, 4.8), 'sorted'),
+    ('wall_room_b2', (723, 513), (9.4, 4.6, 10.0, 4.8), 'sorted'),
+    ('shower_base', (444, 107), (0.05, 0.05, 1.25, 1.25), 'sorted'),
+    ('glass', (442, 131), (0.05, 0.05, 1.25, 1.25), 'sorted'),
+    ('toilet', (388, 236), (0.08, 1.95, 0.75, 2.45), 'sorted'),
+    ('sink', (416, 217), (0.08, 1.25, 0.6, 1.85), 'sorted'),
+    ('kitchen_a', (559, 163), (3.4, 0, 4.1, 2.2), 'sorted'),
+    ('kitchen_b', (665, 175), (4.1, 0, 5.8, 0.7), 'sorted'),
+    ('fridge', (524, 258), (3.38, 2.2, 4.1, 2.9), 'sorted'),
+    ('dining', (626, 331), (4.7, 1.3, 5.5, 2.1), 'sorted'),
+    ('chair', (610, 349), (4.9, 2.25, 5.3, 2.65), 'sorted'),
+    ('bed', (182, 314), (0.15, 5.4, 2.55, 6.8), 'sorted'),
+    ('desk', (447, 467), (6.15, 5.5, 7.0, 7.3), 'sorted'),
+    ('desk_chair', (456, 460), (5.65, 6.2, 6.05, 6.6), 'sorted'),
+]
+
+HOUSE_OBST = {
+    'p_bath_f': (3.0, 0.0, 3.2, 3.2),
+    'p_bath_s1': (0.0, 3.0, 1.0, 3.2),
+    'p_bath_s2': (2.0, 3.0, 3.0, 3.2),
+    'p_A': (0.0, 4.6, 3.6, 4.8),
+    'p_A2': (4.6, 4.6, 5.2, 4.8),
+    'p_mid': (5.2, 4.6, 5.4, 8.0),
+    'p_B': (5.4, 4.6, 8.4, 4.8),
+    'p_B2': (9.4, 4.6, 10.0, 4.8),
+    'shower_base': (0.05, 0.05, 1.25, 1.25),
+    'glass': (0.05, 0.05, 1.25, 1.25),
+    'toilet': (0.08, 1.95, 0.75, 2.45),
+    'sink': (0.08, 1.25, 0.6, 1.85),
+    'kitchen_a': (3.4, 0, 4.1, 2.2),
+    'kitchen_b': (4.1, 0, 5.8, 0.7),
+    'fridge': (3.38, 2.2, 4.1, 2.9),
+    'dining': (4.7, 1.3, 5.5, 2.1),
+    'chair': (4.9, 2.25, 5.3, 2.65),
+    'bed_a': (0.15, 5.4, 2.55, 6.8),
+    'desk': (6.15, 5.5, 7.0, 7.3),
+    'desk_chair': (5.65, 6.2, 6.05, 6.6),
+}
+
+FLIP_ITEMS = ("toilet", "bed", "chair")        # 아파트·주택은 이 가구들을 기본 이미지의 좌우 반전으로 사용
+
+
+def _space_dir(name):
+    """아파트·주택 가구 이미지가 들어 있는 폴더 (욕실 / 침실 / 주방 / 작업실 / 칸막이) — 두 집이 같은 이미지를 같이 씀"""
+    if name in ("shower_base", "glass", "toilet", "sink"):
+        return "furniture/bathroom"
+    if name.startswith("bed"):
+        return "furniture/bedroom"
+    if name.startswith("desk"):
+        return "furniture/utilityroom"
+    if name.startswith("wall"):
+        return "background/partition"
+    return "furniture/kitchen"
+
+
+HOUSES = [
+    dict(key="banjiha", name="반지하", locked=False, depth="key",           # 허름한 반지하 원룸 (옛 '오피스텔' 원룸)
+         town="img/background/banjiha/banjiha_exterior.png", room="img/background/banjiha/banjiha_interior.png",
+         NX=NX, NY=NY, OX=OX, OY=OY,
+         OBST=dict(OBST, counter=(0.08, 2.50, 0.78, 4.50), fridge=(0.08, 4.50, 0.80, 5.20)),   # 주방을 화장실 칸막이 쪽으로 붙임 (현관문 자리 확보)
+         IMG_POS=dict(IMG_POS, kitchen=(337, 216), fridge=(304, 307)),
+         IMG_DIR=IMG_DIR, IMG_KEY=IMG_KEY,
+         start=(3.8, 3.4)),
+    dict(key="apartment", name="아파트", locked=False, depth="rect",
+         town="img/background/apartment/apartment_exterior.png", room="img/background/apartment/apartment_interior.png",
+         NX=12, NY=5, OX=382, OY=229, OBST=APT_OBST,
+         IMG_POS={n: p for n, p, r, l in APT_ITEMS},
+         IMG_DIR={n: _space_dir(n) for n, p, r, l in APT_ITEMS}, flip=FLIP_ITEMS,
+         IMG_KEY={},
+         items=APT_ITEMS, start=(3.0, 3.8)),
+    dict(key="house", name="주택", locked=False, depth="rect",          # 마당이 있는 쓰리룸 단독주택
+         town="img/background/house/house_exterior.png", room="img/background/house/house_interior.png",
+         front="img/background/house/house_exterior_front.png",
+         NX=10, NY=8, OX=502, OY=217, OBST=HOUSE_OBST,
+         IMG_POS={n: p for n, p, r, l in HOUSE_ITEMS},
+         IMG_DIR={n: _space_dir(n) for n, p, r, l in HOUSE_ITEMS}, flip=FLIP_ITEMS,
+         IMG_KEY={},
+         items=HOUSE_ITEMS, start=(8.2, 3.2)),
+]
+HOUSE = HOUSES[0]
+DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER = {}, [], []
+SAVE_FILE = "save.json"
+HOUSE_SEL_GAP, HOUSE_BTN_GAP = 10, 8                        # 집 선택 버튼: 출근하기 버튼 아래 간격 / 하위 버튼 사이 간격
+
+
+def rect_order(rects):
+    """영역(x0,y0,x1,y1) 목록의 그리는 순서(뒤 → 앞)를 돌려줌 (x·y 가 더 큰 쪽이 앞)"""
+    n, e = len(rects), 1e-6
+    before = [set() for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            A, B = rects[i], rects[j]                    # j 가 i 의 앞이면 i 를 먼저 그림
+            if B[0] >= A[2] - e and not A[1] >= B[3] - e:
+                before[j].add(i)
+            elif B[1] >= A[3] - e and not A[0] >= B[2] - e:
+                before[j].add(i)
+    key = lambda i: rects[i][2] + rects[i][3]
+    order, done = [], set()
+    while len(order) < n:
+        ready = [i for i in range(n) if i not in done and before[i] <= done]
+        if not ready:
+            ready = [min((i for i in range(n) if i not in done), key=key)]
+        i = min(ready, key=key)
+        order.append(i)
+        done.add(i)
+    return order
+
+
+def apply_house(cfg):
+    """선택한 집의 설정으로 전역값을 교체 (방 크기, 기준점, 가구 위치, 이동 불가 영역 ...)"""
+    global NX, NY, OX, OY, OBST, IMG_POS, IMG_DIR, IMG_KEY, HOUSE, _NODES, _ADJ
+    global DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER
+    NX, NY, OX, OY = cfg["NX"], cfg["NY"], cfg["OX"], cfg["OY"]
+    OBST, IMG_POS, IMG_DIR, IMG_KEY = cfg["OBST"], cfg["IMG_POS"], cfg["IMG_DIR"], cfg["IMG_KEY"]
+    HOUSE = cfg
+    _NODES, _ADJ = None, None                            # 길찾기 격자를 새 방에 맞게 다시 만들도록
+    DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER = {}, [], []
+    if cfg["depth"] == "rect":
+        sorted_items = [it for it in cfg["items"] if it[3] == "sorted"]
+        DEPTH_UNDER = [it[0] for it in cfg["items"] if it[3] == "under"]    # 항상 맨 밑(샤워 바닥 등)
+        DEPTH_RECT = {it[0]: it[2] for it in cfg["items"]}
+        DEPTH_ORDER = [sorted_items[i][0] for i in rect_order([it[2] for it in sorted_items])]
+
+
+def load_saved_house():
+    try:
+        import json
+        with open(SAVE_FILE, encoding="utf-8") as f:
+            key = json.load(f).get("house")
+        key = {"officetel": "banjiha", "rooftop": "banjiha"}.get(key, key)   # 예전 저장값(오피스텔/옥탑방) → 반지하
+        if any(h["key"] == key and not h["locked"] for h in HOUSES):
+            return key
+    except Exception:
+        pass
+    return "banjiha"
+
+
+def save_house(key):
+    try:
+        import json
+        with open(SAVE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"house": key}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
 
 # ----------------------------------------------------------------------------
 # 미니게임 (출근하기 버튼 → 미니게임 선택 창)
@@ -467,10 +651,20 @@ FACINGS = ("down", "left", "right", "up")   # chara_방향_단계.png (단계 0/
 
 class Room:
     def __init__(self):
-        self.img_bg = pygame.image.load("img/background/bg.png").convert_alpha()           # 배경 이미지 로딩
-        self.img = {}                                                           # 가구/유리/칸막이 이미지 로딩
-        for name in IMG_POS:
-            self.img[name] = pygame.image.load("img/" + IMG_DIR[name] + "/" + name + ".png").convert_alpha()
+        self._cache = {}                                                        # 집별 이미지 (한 번 읽은 뒤 재사용)
+        self.house_btn = {}                                                     # 집 선택 버튼 이미지
+        for h in HOUSES:
+            self.house_btn[h["key"]] = {s: pygame.image.load("img/ui/button/" + h["key"] + s + ".png").convert_alpha()
+                                        for s in ("", "_hover", "_on", "_lock")}
+        self.img_sel = {s: pygame.image.load("img/ui/button/select" + s + ".png").convert_alpha() for s in ("", "_hover")}
+        self.house_open = False                                                 # 집 선택 목록이 펼쳐져 있는지
+        bw, bh = self.house_btn["banjiha"][""].get_size()
+        sw, sh = self.img_sel[""].get_size()
+        self.sel_rect = pygame.Rect(WORK_BTN_POS[0], WORK_BTN_POS[1] + 52 + HOUSE_SEL_GAP, sw, sh)   # 출근하기 버튼 바로 아래
+        self.house_rects = {h["key"]: pygame.Rect(self.sel_rect.left - HOUSE_BTN_GAP - bw,           # 집 선택 버튼 왼쪽에 세로 목록
+                                                  self.sel_rect.top + i * (bh + HOUSE_BTN_GAP), bw, bh)
+                            for i, h in enumerate(HOUSES)}
+        self.person = Person()
         self.img_chara = {}                                                     # 캐릭터 이미지 로딩 (방향, 걷기 단계)
         for facing in FACINGS:
             for step in range(3):
@@ -482,9 +676,55 @@ class Room:
         self.btn_hover = pygame.image.load("img/ui/button/work_hover.png").convert_alpha()
         self.btn_rect = pygame.Rect(WORK_BTN_POS, self.btn_img.get_size())
         self.menu = None                                                        # 미니게임 선택 창 (열려 있을 때만)
-        self.person = Person()
         self.show_person = SHOW_PERSON
         self.debug = False
+        self.set_house(load_saved_house(), save=False)
+
+    def set_house(self, key, save=True):
+        """집 바꾸기: 방 크기/가구/배경을 새로 적용하고 캐릭터를 방 안 시작 위치로 옮김"""
+        cfg = next(h for h in HOUSES if h["key"] == key)
+        if cfg["locked"]:
+            return
+        apply_house(cfg)
+        if key not in self._cache:
+            town = pygame.image.load(cfg["town"]).convert()                    # 집마다 다른 배경화면
+            room = pygame.image.load(cfg["room"]).convert_alpha()
+            imgs = {n: pygame.image.load("img/" + IMG_DIR[n] + "/" + n + ".png").convert_alpha() for n in IMG_POS}
+            for n in cfg.get("flip", ()):                                       # 좌우 반전해서 쓰는 가구
+                if n in imgs:
+                    imgs[n] = pygame.transform.flip(imgs[n], True, False)
+            front = pygame.image.load(cfg["front"]).convert_alpha() if cfg.get("front") else None   # 방 위에 덮어 그리는 앞 레이어(마당 울타리 등)
+            self._cache[key] = (town, room, imgs, front)
+        self.img_town, self.img_bg, self.img, self.img_front = self._cache[key]
+        p = self.person
+        p.pos, p.path = list(cfg["start"]), []
+        p.idle(1.0)
+        if save:
+            save_house(key)
+
+    def house_button_at(self, pos):
+        if not self.house_open:
+            return None
+        for key, r in self.house_rects.items():
+            if r.collidepoint(pos):
+                return key
+        return None
+
+    def draw_house_buttons(self, screen):
+        mouse = pygame.mouse.get_pos()
+        hot = self.house_open or self.sel_rect.collidepoint(mouse)
+        screen.blit(self.img_sel["_hover" if hot else ""], self.sel_rect)         # 집 선택 버튼
+        if not self.house_open:
+            return
+        for h in HOUSES:                                                           # 펼쳐진 하위 버튼 (반지하/아파트/주택)
+            k, r = h["key"], self.house_rects[h["key"]]
+            if h["locked"]:
+                state = "_lock"
+            elif k == HOUSE["key"]:
+                state = "_on"
+            else:
+                state = "_hover" if r.collidepoint(mouse) else ""
+            screen.blit(self.house_btn[k][state], r)
 
     def update(self, dt):
         if self.show_person:
@@ -516,18 +756,42 @@ class Room:
         for x0, y0, x1, y1 in OBST.values():
             pygame.draw.polygon(screen, (255, 90, 90), [iso(x0, y0), iso(x1, y0), iso(x1, y1), iso(x0, y1)], 2)
 
+    def draw_rect_mode(self, screen):
+        """아파트: 바닥 물건 → 가구·칸막이·캐릭터를 영역(x,y) 앞뒤 관계로 정렬해서 뒤에서 앞으로 그림"""
+        for name in DEPTH_UNDER:
+            self.draw_img(screen, name)
+        if not self.show_person:
+            for name in DEPTH_ORDER:
+                self.draw_img(screen, name)
+            return
+        px, py = self.person.pos
+        names = DEPTH_ORDER + [None]                                    # None = 캐릭터
+        rects = [DEPTH_RECT[n] for n in DEPTH_ORDER] + [(px - 0.15, py - 0.15, px + 0.15, py + 0.15)]
+        for i in rect_order(rects):
+            if names[i] is None:
+                self.draw_person(screen)
+            else:
+                self.draw_img(screen, names[i])
+
     def draw(self, screen):
+        screen.blit(self.img_town, (0, 0))                       # 주택가 배경
         screen.blit(self.img_bg, (0, 0))
-        ents = [(IMG_KEY[name], lambda name=name: self.draw_img(screen, name)) for name in IMG_KEY]
-        if self.show_person:                          # 캐릭터는 위치(x+y)로 가구와 같은 깊이 순서에 끼워 넣음
-            p = self.person
-            ents.append((p.pos[0] + p.pos[1] + 0.01, lambda: self.draw_person(screen)))
-        for _, fn in sorted(ents, key=lambda e: e[0]):
-            fn()
+        if HOUSE["depth"] == "rect":
+            self.draw_rect_mode(screen)
+        else:
+            ents = [(IMG_KEY[name], lambda name=name: self.draw_img(screen, name)) for name in IMG_KEY]
+            if self.show_person:                      # 캐릭터는 위치(x+y)로 가구와 같은 깊이 순서에 끼워 넣음
+                p = self.person
+                ents.append((p.pos[0] + p.pos[1] + 0.01, lambda: self.draw_person(screen)))
+            for _, fn in sorted(ents, key=lambda e: e[0]):
+                fn()
+        if self.img_front is not None:
+            screen.blit(self.img_front, (0, 0))                  # 마당 울타리 등: 방·가구·캐릭터보다 위
         if self.debug:
             self.draw_debug(screen)
         hover = self.btn_rect.collidepoint(pygame.mouse.get_pos())
         screen.blit(self.btn_hover if hover else self.btn_img, self.btn_rect)      # 출근하기 버튼
+        self.draw_house_buttons(screen)                                            # 집 선택 버튼
         if self.menu:
             self.menu.draw(screen)                                                 # 미니게임 선택 창 (맨 위)
 
@@ -567,9 +831,18 @@ def main():
                     room.show_person = not room.show_person
                 elif e.key == pygame.K_g:
                     room.menu = MiniGameMenu()
+                elif e.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                    room.set_house(HOUSES[e.key - pygame.K_1]["key"])
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 if room.btn_rect.collidepoint(e.pos):
                     room.menu = MiniGameMenu()
+                elif room.sel_rect.collidepoint(e.pos):
+                    room.house_open = not room.house_open                   # 집 선택 목록 열기/닫기
+                elif room.house_button_at(e.pos):
+                    room.set_house(room.house_button_at(e.pos))
+                    room.house_open = False
+                else:
+                    room.house_open = False
         room.update(dt)
         if room.menu:
             room.menu.update(dt)
