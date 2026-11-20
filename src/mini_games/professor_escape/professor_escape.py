@@ -18,9 +18,8 @@ clock = pygame.time.Clock()
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 PLAYER_IMAGE = pygame.image.load(
-    os.path.join(BASE_DIR, r"C:\Users\ASUS\Desktop\wong.png")
+    os.path.join(os.path.dirname(__file__), "image", "professor_down_0.png")
 ).convert_alpha()
-
 
 def korean_font(size, bold=False):
     candidates = [
