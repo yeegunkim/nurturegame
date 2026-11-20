@@ -7,6 +7,7 @@
           게임 안에서 ESC(타이틀/결과 화면) = 선택 창으로 복귀. 게임 목록은 아래 MINIGAMES 에서 설정
 """
 import heapq
+import json
 import math
 import os
 import random
@@ -178,7 +179,7 @@ class Person:
                 return
         self.idle(1.5)
 
-    def update(self, dt):
+    def update(self, dt, *, allow_pause=True):
         self.t += dt
         if self.state == "idle":
             self.timer -= dt
@@ -198,7 +199,7 @@ class Person:
             self.pos[0] += dx / dist * step
             self.pos[1] += dy / dist * step
             self.facing = screen_facing(dx, dy, self.facing)
-        if self.state == "walk" and random.random() < 0.15 * dt:     # 가끔 멈춤
+        if allow_pause and self.state == "walk" and random.random() < 0.15 * dt:     # 가끔 멈춤
             self.idle(random.uniform(0.8, 2.0))
 
     def feet(self):
@@ -449,25 +450,48 @@ def apply_house(cfg):
         DEPTH_ORDER = [sorted_items[i][0] for i in rect_order([it[2] for it in sorted_items])]
 
 
-def load_saved_house():
+def load_house_settings():
     try:
-        import json
         with open(SAVE_FILE, encoding="utf-8") as f:
-            key = json.load(f).get("house")
-        key = {"officetel": "banjiha", "rooftop": "banjiha"}.get(key, key)   # 예전 저장값(오피스텔/옥탑방) → 반지하
-        if any(h["key"] == key and not h["locked"] for h in HOUSES):
-            return key
-    except Exception:
-        pass
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_saved_house(settings):
+    key = settings.get("house")
+    key = {"officetel": "banjiha", "rooftop": "banjiha"}.get(key, key) if isinstance(key, str) else None
+    if any(h["key"] == key and not h["locked"] for h in HOUSES):
+        return key
     return "banjiha"
 
 
-def save_house(key):
+def load_furniture_choices(settings, active_house):
+    saved = settings.get("furniture")
+    if not isinstance(saved, dict):
+        return {}
+
+    # Older saves kept a separate selection for each house.
+    shared = {}
+    house_order = [house["key"] for house in HOUSES if house["key"] != active_house]
+    for key in [*house_order, active_house]:
+        choices = saved.get(key)
+        if isinstance(choices, dict):
+            shared.update((name, style) for name, style in choices.items() if isinstance(style, str))
+    shared.update((name, style) for name, style in saved.items() if isinstance(style, str))
+    return shared
+
+
+def save_house(key, furniture):
+    settings = load_house_settings()
+    settings.update(house=key, furniture=furniture)
+    temporary = SAVE_FILE + ".tmp"
     try:
-        import json
-        with open(SAVE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"house": key}, f, ensure_ascii=False)
-    except Exception:
+        with open(temporary, "w", encoding="utf-8") as f:
+            json.dump(settings, f, ensure_ascii=False)
+        os.replace(temporary, SAVE_FILE)
+    except OSError:
         pass
 
 
@@ -554,6 +578,7 @@ class MiniGameMenu:
         end = max(0.0, self.X0 * 2 + n * self.CW + (n - 1) * self.GAP - W)      # 맨 끝 카드까지 보이는 스크롤 양
         self.max_scroll = (end // self.pitch) * self.pitch                      # 카드 한 칸 단위로 맞춤 (마지막 칸 어중간한 이동 제거)
         self.scroll = self.target = 0.0
+        self.selected_card = None
         self.down = None                       # 마우스를 누른 위치 (드래그 판정용)
         self.moved = 0
         self.rect_l = self.arrow_l.get_rect(topleft=(10, 330))
@@ -571,8 +596,12 @@ class MiniGameMenu:
         k = round(self.target / self.pitch) + n
         self.target = min(self.max_scroll, max(0.0, k * self.pitch))
 
-    def current(self):
-        return round(self.target / self.pitch)
+    def select_card(self, step):
+        index = self.selected_card
+        if index is None:
+            index = round(self.target / self.pitch)
+        self.selected_card = min(len(self.cards) - 1, max(0, index + step))
+        self.target = min(self.max_scroll, self.selected_card * self.pitch)
 
     def card_at(self, pos):
         for i in range(len(MINIGAMES)):
@@ -588,14 +617,17 @@ class MiniGameMenu:
             if e.key == pygame.K_ESCAPE:
                 return "close"
             if e.key == pygame.K_LEFT:
-                self.shift(-1)
+                self.select_card(-1)
             elif e.key == pygame.K_RIGHT:
-                self.shift(1)
+                self.select_card(1)
             elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
-                return ("play", MINIGAMES[min(self.current(), len(MINIGAMES) - 1)])
+                self.select_card(0)
+                return ("play", MINIGAMES[self.selected_card])
         elif e.type == pygame.MOUSEWHEEL:
+            self.selected_card = None
             self.shift(-e.y)
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            self.selected_card = None
             self.down, self.moved = e.pos, 0
         elif e.type == pygame.MOUSEMOTION and self.down is not None and e.buttons[0]:
             self.moved += abs(e.rel[0])
@@ -629,7 +661,9 @@ class MiniGameMenu:
             r = self.card_rect(i)
             if r.right < 0 or r.left > W:
                 continue
-            if r.collidepoint(mouse) and self.moved <= self.DRAG_PX:     # 게임 카드는 올리면 살짝 커짐
+            if i == self.selected_card:
+                pygame.draw.rect(screen, (255, 245, 200), r.inflate(8, 8), 2, border_radius=6)
+            elif r.collidepoint(mouse) and (self.down is None or self.moved <= self.DRAG_PX):
                 img = pygame.transform.smoothscale(img, (round(self.CW * 1.05), round(self.CH * 1.05)))
                 r = img.get_rect(center=r.center)
             screen.blit(img, r)
@@ -649,6 +683,162 @@ CHARA_SIZE = (18, 34)          # chara_*.png 한 장의 크기
 FACINGS = ("down", "left", "right", "up")   # chara_방향_단계.png (단계 0/1/2)
 
 
+# === 가구 동작 이미지 목록 시작 ===
+ACTION_SPRITES = {
+    "sit": "chara_sit_back.png",
+    "desk_sit": "chara_sit_desk.png",
+    "sleep": "chara_sleep.png",
+    "shower": "chara_shower.png",
+    "toilet": "chara_toilet.png",
+    "wash": "chara_wash.png",
+    "open": "chara_open_fridge.png",
+}
+
+
+# === 가구 동작 이미지 목록 끝 ===
+
+# === 가구 상점 화면과 선택 처리 시작 ===
+class FurnitureShop:
+    CATEGORIES = {
+        "주방": ("kitchen", (("의자", "chair"), ("싱크대", "kitchen"), ("식탁", "dining"), ("냉장고", "fridge"))),
+        "침실": ("bedroom", (("침대", "bed"),)),
+        "화장실": ("bathroom", (("변기", "toilet"), ("세면대", "sink"), ("샤워실", "shower_base"), ("거울", "mirror"))),
+    }
+    STYLES = (
+        ("", "기본"), ("AntiqurRococo", "로코코"), ("Black", "블랙"), ("Cottage", "코티지"),
+        ("MidCentury", "미드센추리"), ("Retro", "레트로"), ("Sage", "세이지"), ("WalnutWood", "월넛"),
+    )
+
+    def __init__(self):
+        path = os.path.join("img", "ui", "furniture_shop", "panel.png")
+        self.panel = pygame.image.load(path).convert_alpha()
+        self.rect = self.panel.get_rect(center=(W // 2, H // 2))
+        self.shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        self.shade.fill((12, 20, 43, 125))
+        font = pygame.font.SysFont("malgungothic", 27, bold=True)
+        self.title = font.render("가구 상점", True, (255, 255, 255))
+        font = pygame.font.SysFont("malgungothic", 18, bold=True)
+        self.close_label = font.render("닫기", True, (255, 255, 255))
+        self.close_rect = pygame.Rect(self.rect.right - 94, self.rect.top + 20, 72, 34)
+        self.item_font = pygame.font.SysFont("malgungothic", 15)
+        self.labels = {
+            category: font.render(category, True, (255, 255, 255))
+            for category in self.CATEGORIES
+        }
+        self.labels.update({
+            label: self.item_font.render(label, True, (255, 255, 255))
+            for _, items in self.CATEGORIES.values() for label, _ in items
+        })
+        self.category_tabs = self._tabs(self.CATEGORIES, 64, 104, 32)
+        self.previews = {}
+        self.select_category(next(iter(self.CATEGORIES)))
+
+    def _tabs(self, names, top, width, height):
+        gap = 8
+        return {
+            name: pygame.Rect(self.rect.left + 26 + i * (width + gap), self.rect.top + top, width, height)
+            for i, name in enumerate(names)
+        }
+
+    def select_category(self, category):
+        self.category = category
+        _, items = self.CATEGORIES[category]
+        self.item_tabs = self._tabs((label for label, _ in items), 104, 82, 28) if len(items) > 1 else {}
+        self.select_item(items[0][0])
+
+    def select_item(self, item):
+        self.item = item
+        if item in self.previews:
+            return
+        folder, items = self.CATEGORIES[self.category]
+        filename = dict(items)[item] + ".png"
+        pictures = []
+        for directory, name in self.STYLES:
+            path = os.path.join("img", "furniture", folder, directory, filename)
+            try:
+                image = pygame.image.load(path).convert_alpha()
+            except (OSError, pygame.error):
+                continue
+            scale = min(150 / image.get_width(), 98 / image.get_height())
+            size = tuple(max(1, round(length * scale)) for length in image.get_size())
+            image = pygame.transform.scale(image, size)
+            pictures.append((directory, image, self.item_font.render(name, True, (255, 255, 255))))
+        self.previews[item] = pictures
+
+    def handle(self, event, room):
+        if event.type == pygame.KEYDOWN:
+            return event.key == pygame.K_ESCAPE
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.close_rect.collidepoint(event.pos):
+                return True
+            for category, tab in self.category_tabs.items():
+                if tab.collidepoint(event.pos):
+                    self.select_category(category)
+                    return False
+            for item, tab in self.item_tabs.items():
+                if tab.collidepoint(event.pos):
+                    self.select_item(item)
+                    return False
+            folder, items = self.CATEGORIES[self.category]
+            name = dict(items)[self.item]
+            for index, (style, _, _) in enumerate(self.previews[self.item]):
+                if self.card_rect(index).collidepoint(event.pos):
+                    room.change_furniture(folder, name, style)
+                    return False
+        return False
+
+    def card_rect(self, index):
+        card_top = self.rect.top + (146 if self.item_tabs else 110)
+        gap = 10
+        width = (self.rect.width - 52 - gap * 3) // 4
+        height = (self.rect.bottom - 20 - card_top - gap) // 2
+        row, column = divmod(index, 4)
+        return pygame.Rect(self.rect.left + 26 + column * (width + gap),
+                           card_top + row * (height + gap), width, height)
+
+    def draw(self, screen, furniture):
+        screen.blit(self.shade, (0, 0))
+        screen.blit(self.panel, self.rect)
+        screen.blit(self.title, (self.rect.left + 26, self.rect.top + 19))
+        hover = self.close_rect.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(screen, (84, 113, 193) if hover else (39, 62, 125), self.close_rect, border_radius=7)
+        pygame.draw.rect(screen, (255, 232, 139), self.close_rect, 1, border_radius=7)
+        screen.blit(self.close_label, self.close_label.get_rect(center=self.close_rect.center))
+
+        mouse = pygame.mouse.get_pos()
+        for tabs, selected in ((self.category_tabs, self.category), (self.item_tabs, self.item)):
+            for name, tab in tabs.items():
+                active = name == selected
+                if tabs is self.category_tabs:
+                    fill = (31, 49, 101) if active else (72, 101, 179)
+                    if not active and tab.collidepoint(mouse):
+                        fill = (84, 113, 193)
+                    pygame.draw.rect(screen, fill, tab, border_radius=6)
+                    if active:
+                        pygame.draw.line(screen, (255, 232, 139),
+                                         (tab.left + 8, tab.bottom - 2), (tab.right - 9, tab.bottom - 2), 2)
+                elif active or tab.collidepoint(mouse):
+                    fill = (39, 62, 125) if active else (84, 113, 193)
+                    pygame.draw.rect(screen, fill, tab, border_radius=6)
+                    if active:
+                        pygame.draw.rect(screen, (255, 232, 139), tab, 1, border_radius=6)
+                screen.blit(self.labels[name], self.labels[name].get_rect(center=tab.center))
+
+        _, items = self.CATEGORIES[self.category]
+        equipped = furniture.get(dict(items)[self.item], "")
+        for i, (style, image, label) in enumerate(self.previews[self.item]):
+            card = self.card_rect(i)
+            fill = (44, 66, 130) if card.collidepoint(mouse) else (31, 49, 101)
+            stroke = (255, 232, 139) if style == equipped else (95, 125, 200)
+            pygame.draw.rect(screen, fill, card, border_radius=9)
+            pygame.draw.rect(screen, stroke, card, 1, border_radius=9)
+            image_rect = image.get_rect(center=(card.centerx, card.centery - 9))
+            screen.blit(image, image_rect)
+            screen.blit(label, label.get_rect(midbottom=(card.centerx, card.bottom - 6)))
+
+
+# === 가구 상점 화면과 선택 처리 끝 ===
+
 class Room:
     def __init__(self):
         self._cache = {}                                                        # 집별 이미지 (한 번 읽은 뒤 재사용)
@@ -661,6 +851,13 @@ class Room:
         bw, bh = self.house_btn["banjiha"][""].get_size()
         sw, sh = self.img_sel[""].get_size()
         self.sel_rect = pygame.Rect(WORK_BTN_POS[0], WORK_BTN_POS[1] + 52 + HOUSE_SEL_GAP, sw, sh)   # 출근하기 버튼 바로 아래
+        self.furniture_btn = pygame.image.load("img/ui/button/furniture.png").convert_alpha()
+        self.furniture_btn_hover = pygame.image.load("img/ui/button/furniture_hover.png").convert_alpha()
+        self.furniture_rect = self.furniture_btn.get_rect(
+            topleft=(self.sel_rect.left, self.sel_rect.bottom + HOUSE_SEL_GAP)
+        )
+        self.furniture_shop = FurnitureShop()
+        self.furniture_shop_open = False
         self.house_rects = {h["key"]: pygame.Rect(self.sel_rect.left - HOUSE_BTN_GAP - bw,           # 집 선택 버튼 왼쪽에 세로 목록
                                                   self.sel_rect.top + i * (bh + HOUSE_BTN_GAP), bw, bh)
                             for i, h in enumerate(HOUSES)}
@@ -671,6 +868,21 @@ class Room:
                 spr = pygame.image.load("img/character/chara_" + facing + "_" + str(step) + ".png").convert_alpha()
                 self.img_chara[(facing, step)] = pygame.transform.scale(
                     spr, (round(CHARA_SIZE[0] * SPR_SCALE), round(CHARA_SIZE[1] * SPR_SCALE)))
+        self.action_sprites = {}
+        for action, filename in ACTION_SPRITES.items():
+            path = os.path.join("img", "character", filename)
+            try:
+                sprite = pygame.image.load(path).convert_alpha()
+            except (OSError, pygame.error):
+                continue
+            base_size = (34, 24) if action == "sleep" else CHARA_SIZE
+            max_width, max_height = (round(length * SPR_SCALE) for length in base_size)
+            width, height = sprite.get_size()
+            scale = min(max_width / width, max_height / height)
+            size = (max(1, round(width * scale)), max(1, round(height * scale)))
+            if size != sprite.get_size():
+                sprite = pygame.transform.scale(sprite, size)
+            self.action_sprites[action] = sprite
         self.img_shadow = pygame.image.load("img/character/shadow.png").convert_alpha()
         self.btn_img = pygame.image.load("img/ui/button/work.png").convert_alpha()             # 출근하기 버튼
         self.btn_hover = pygame.image.load("img/ui/button/work_hover.png").convert_alpha()
@@ -678,7 +890,10 @@ class Room:
         self.menu = None                                                        # 미니게임 선택 창 (열려 있을 때만)
         self.show_person = SHOW_PERSON
         self.debug = False
-        self.set_house(load_saved_house(), save=False)
+        settings = load_house_settings()
+        house = load_saved_house(settings)
+        self.furniture_choices = load_furniture_choices(settings, house)
+        self.set_house(house, save=False)
 
     def set_house(self, key, save=True):
         """집 바꾸기: 방 크기/가구/배경을 새로 적용하고 캐릭터를 방 안 시작 위치로 옮김"""
@@ -695,12 +910,72 @@ class Room:
                     imgs[n] = pygame.transform.flip(imgs[n], True, False)
             front = pygame.image.load(cfg["front"]).convert_alpha() if cfg.get("front") else None   # 방 위에 덮어 그리는 앞 레이어(마당 울타리 등)
             self._cache[key] = (town, room, imgs, front)
-        self.img_town, self.img_bg, self.img, self.img_front = self._cache[key]
+        self.img_town, self.img_bg, self.base_images, self.img_front = self._cache[key]
+        self.img = self.base_images.copy()
+        self.mirror = None
+        for folder, items in FurnitureShop.CATEGORIES.values():
+            for _, name in items:
+                style = self.furniture_choices.get(name)
+                if style is not None:
+                    self._apply_furniture(folder, name, style)
+        self.interactions = InteractionController(self)
+        self.occupied_chair = self._make_occupied_chair()
         p = self.person
         p.pos, p.path = list(cfg["start"]), []
         p.idle(1.0)
         if save:
-            save_house(key)
+            save_house(key, self.furniture_choices)
+
+    # === 가구 디자인 적용과 저장 시작 ===
+    def _apply_furniture(self, folder, name, style):
+        if style not in {directory for directory, _ in FurnitureShop.STYLES}:
+            return False
+        slot = "kitchen_b" if name == "kitchen" and "kitchen_b" in self.base_images else name
+        if name != "mirror" and slot not in self.base_images:
+            return False
+
+        replacements = {}
+        assets = [(name, slot)]
+        if name == "shower_base" and "glass" in self.base_images:
+            assets.append(("glass", "glass"))
+        try:
+            for filename, target in assets:
+                if not style and target in self.base_images:
+                    replacements[target] = self.base_images[target]
+                    continue
+                path = os.path.join("img", "furniture", folder, style, filename + ".png")
+                image = pygame.image.load(path).convert_alpha()
+                if target in HOUSE.get("flip", ()) or target == "kitchen_b":
+                    image = pygame.transform.flip(image, True, False)
+                if target in self.base_images:
+                    size = self.base_images[target].get_size()
+                    if image.get_size() != size:
+                        image = pygame.transform.scale(image, size)
+                replacements[target] = image
+        except (OSError, pygame.error):
+            return False
+
+        if name == "mirror":
+            self.mirror = replacements["mirror"]
+        else:
+            self.img.update(replacements)
+        return True
+
+    def change_furniture(self, folder, name, style):
+        previous_images = self.img.copy()
+        if not self._apply_furniture(folder, name, style):
+            return False
+        key = HOUSE["key"]
+        self.furniture_choices[name] = style
+        for target, image in self.img.items():
+            if image is not previous_images[target]:
+                self.interactions.image_masks[target] = pygame.mask.from_surface(image)
+        if name == "chair":
+            self.occupied_chair = self._make_occupied_chair()
+        save_house(key, self.furniture_choices)
+        return True
+
+    # === 가구 디자인 적용과 저장 끝 ===
 
     def house_button_at(self, pos):
         if not self.house_open:
@@ -728,18 +1003,55 @@ class Room:
 
     def update(self, dt):
         if self.show_person:
-            self.person.update(dt)
+            if not self.interactions.update(dt):
+                self.person.update(dt)
             p = self.person                                   # 방 밖으로 못 나가게 한 번 더 고정
             p.pos[0] = min(max(p.pos[0], 0.3), NX - 0.3)
             p.pos[1] = min(max(p.pos[1], 0.3), NY - 0.3)
 
+    # === 의자 가림 처리와 가구 그리기 시작 ===
+    def _make_occupied_chair(self):
+        chair = self.img["chair"]
+        sprite = self.action_sprites.get("sit")
+        if sprite is None:
+            return chair
+
+        seat = pygame.Surface(chair.get_size(), pygame.SRCALPHA)
+        # The seat is left of the backrest. Keep the backrest and legs in front.
+        pygame.draw.polygon(seat, (0, 0, 0, 255), [(0, 27), (16, 18), (16, 39), (4, 33), (0, 32)])
+        if "chair" in HOUSE.get("flip", ()):
+            seat = pygame.transform.flip(seat, True, False)
+            sprite = pygame.transform.flip(sprite, True, False)
+        sprite_rect = self.interactions.sitting_rect(sprite, chair.get_rect())
+        # Leave the chair opaque over the feet at the bottom of the sitting sprite.
+        body_rect = sprite.get_rect()
+        body_rect.height -= round(4 * SPR_SCALE)
+        overlap = pygame.mask.from_surface(seat).overlap_mask(
+            pygame.mask.from_surface(sprite.subsurface(body_rect)), sprite_rect.topleft
+        )
+        cutout = overlap.to_surface(
+            surface=pygame.Surface(chair.get_size(), pygame.SRCALPHA),
+            setcolor=(0, 0, 0, 255), unsetcolor=(0, 0, 0, 0)
+        )
+        occupied = chair.copy()
+        occupied.blit(cutout, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
+        return occupied
+
     def draw_img(self, screen, name):
-        screen.blit(self.img[name], IMG_POS[name])
+        image = self.img[name]
+        if name == "chair" and self.show_person and self.interactions.action == "sit":
+            image = self.occupied_chair
+        screen.blit(image, IMG_POS[name])
+
+    # === 의자 가림 처리와 가구 그리기 끝 ===
 
     def draw_person(self, screen):
         p = self.person
         fx, fy = p.feet()
-        screen.blit(self.img_shadow, (fx - self.img_shadow.get_width() // 2, fy - self.img_shadow.get_height() // 2))
+        if self.interactions.action is None:
+            screen.blit(self.img_shadow, (fx - self.img_shadow.get_width() // 2, fy - self.img_shadow.get_height() // 2))
+        if self.interactions.draw_pose(screen):
+            return
         if p.state == "walk":
             step = (0, 1, 0, 2)[int(p.t * 8) % 4]                  # 다리 번갈아
             bob = round(SPR_SCALE) if step else 0
@@ -764,6 +1076,16 @@ class Room:
             for name in DEPTH_ORDER:
                 self.draw_img(screen, name)
             return
+        action = self.interactions.action
+        furniture = {"sit": "chair", "desk_sit": "desk_chair", "sleep": "bed", "toilet": "toilet"}.get(action)
+        if furniture in DEPTH_ORDER and action in self.action_sprites:
+            for name in DEPTH_ORDER:
+                if name == furniture and action == "sit":
+                    self.draw_person(screen)
+                self.draw_img(screen, name)
+                if name == furniture and action != "sit":
+                    self.draw_person(screen)
+            return
         px, py = self.person.pos
         names = DEPTH_ORDER + [None]                                    # None = 캐릭터
         rects = [DEPTH_RECT[n] for n in DEPTH_ORDER] + [(px - 0.15, py - 0.15, px + 0.15, py + 0.15)]
@@ -776,25 +1098,353 @@ class Room:
     def draw(self, screen):
         screen.blit(self.img_town, (0, 0))                       # 주택가 배경
         screen.blit(self.img_bg, (0, 0))
+        if self.mirror is not None:
+            x, y = IMG_POS["sink"]
+            height = {"banjiha": 65, "apartment": 74, "house": 77}[HOUSE["key"]]
+            screen.blit(self.mirror, (x, y - height))
         if HOUSE["depth"] == "rect":
             self.draw_rect_mode(screen)
         else:
             ents = [(IMG_KEY[name], lambda name=name: self.draw_img(screen, name)) for name in IMG_KEY]
             if self.show_person:                      # 캐릭터는 위치(x+y)로 가구와 같은 깊이 순서에 끼워 넣음
                 p = self.person
-                ents.append((p.pos[0] + p.pos[1] + 0.01, lambda: self.draw_person(screen)))
+                depth = p.pos[0] + p.pos[1] + 0.01
+                action = self.interactions.action
+                if action == "sit" and "sit" in self.action_sprites:
+                    depth = IMG_KEY["chair"] - 0.01
+                elif action == "sleep":
+                    depth = IMG_KEY["bed"] + 0.01
+                ents.append((depth, lambda: self.draw_person(screen)))
             for _, fn in sorted(ents, key=lambda e: e[0]):
                 fn()
         if self.img_front is not None:
             screen.blit(self.img_front, (0, 0))                  # 마당 울타리 등: 방·가구·캐릭터보다 위
         if self.debug:
             self.draw_debug(screen)
+        self.interactions.draw(screen)
         hover = self.btn_rect.collidepoint(pygame.mouse.get_pos())
         screen.blit(self.btn_hover if hover else self.btn_img, self.btn_rect)      # 출근하기 버튼
+        furniture_hover = self.furniture_rect.collidepoint(pygame.mouse.get_pos()) or self.furniture_shop_open
+        screen.blit(self.furniture_btn_hover if furniture_hover else self.furniture_btn, self.furniture_rect)
         self.draw_house_buttons(screen)                                            # 집 선택 버튼
+        if self.furniture_shop_open:
+            self.furniture_shop.draw(screen, self.furniture_choices)
         if self.menu:
             self.menu.draw(screen)                                                 # 미니게임 선택 창 (맨 위)
 
+
+# === 가구 상호작용과 바닥 클릭 이동 시작 ===
+class InteractionController:
+    """가구 상호작용 메뉴와 바닥 클릭 이동을 한곳에서 처리한다."""
+    SEAT_POS = (3.12, 3.90)
+    SHOWER_POS = (0.85, 0.85)
+    HOUSE_DESTINATIONS = {
+        "banjiha": {"open": (1.15, 4.85)},
+        "apartment": {
+            "sit": (10.35, 2.7), "sleep": (2.9, 1.7), "toilet": (5.55, 2.3),
+            "wash": (5.6, 1.6), "open": (9.15, 2.55), "shower": (5.35, 0.85),
+        },
+        "house": {
+            "sit": (5.55, 2.6), "sleep": (2.9, 6.2), "toilet": (1.05, 2.25),
+            "wash": (1.0, 1.55), "open": (4.35, 2.6),
+        },
+    }
+    MENU_W, MENU_H = 150, 38
+    FURNITURE_ACTIONS = {
+        "chair": ((("앉기", "sit"),), SEAT_POS, "left"),
+        "desk_chair": ((("앉기", "desk_sit"),), (5.85, 5.9), "right"),
+        "bed": ((("자기", "sleep"),), (3.0, 1.5), "right"),
+        "shower_base": ((("샤워", "shower"),), SHOWER_POS, "left"),
+        "glass": ((("샤워", "shower"),), SHOWER_POS, "left"),
+        "toilet": ((("볼일 보기", "toilet"),), (1.5, 1.0), "right"),
+        "sink": ((("손 씻기", "wash"),), (0.95, 1.85), "up"),
+        "fridge": ((("열기", "open"),), (1.15, 5.35), "left"),
+    }
+    INTERACTIVE_OBJECTS = ("fridge", "sink", "toilet", "bed", "shower_base", "glass", "chair", "desk_chair")
+
+    def __init__(self, room):
+        self.room = room
+        self.shower_entry = (5.6, 1.55) if HOUSE["key"] == "apartment" else (1.0, 1.5)
+        self.menu_rect = None
+        self.option_rects = []
+        self.menu_options = ()
+        self.menu_destination = None
+        self.menu_facing = None
+        self.pending_action = None
+        self.pending_facing = None
+        self.walking_to_click = False
+        self.leaving_shower = False
+        self.action = None
+        self.action_time = 0.0
+        self.marker_pos = None
+        self.marker_target = None
+        self.marker_time = 0.0
+        self.menu_font = pygame.font.SysFont("malgungothic", 18)
+        self.image_masks = {
+            name: pygame.mask.from_surface(image)
+            for name, image in room.img.items()
+        }
+        self.button_images = {}
+        for action in ("sit", "sleep", "shower", "toilet", "wash", "open"):
+            path = os.path.join("img", "ui", "button", f"btn_{action}.png")
+            try:
+                image = pygame.image.load(path).convert_alpha()
+            except (OSError, pygame.error):
+                continue
+            width, height = image.get_size()
+            scale = min(self.MENU_W / width, self.MENU_H / height)
+            size = (max(1, round(width * scale)), max(1, round(height * scale)))
+            self.button_images[action] = pygame.transform.smoothscale(image, size)
+        if "sit" in self.button_images:
+            self.button_images["desk_sit"] = self.button_images["sit"]
+
+    def _clear_marker(self):
+        self.marker_pos = None
+        self.marker_target = None
+
+    def _open_menu(self, furniture_rect, options, destination, facing):
+        self.menu_options = options
+        self.menu_destination = destination
+        self.menu_facing = facing
+        self.menu_rect = pygame.Rect(0, 0, self.MENU_W, len(options) * self.MENU_H)
+        self.menu_rect.center = furniture_rect.center
+        self.menu_rect.clamp_ip(pygame.Rect(0, 0, W, H))
+        x, y = self.menu_rect.topleft
+        self.option_rects = []
+        for i, (_, action) in enumerate(options):
+            row = pygame.Rect(x, y + i * self.MENU_H, self.MENU_W, self.MENU_H)
+            image = self.button_images.get(action)
+            rect = image.get_rect(center=row.center) if image is not None else row
+            self.option_rects.append(rect)
+
+    def _nearest_path(self, destination):
+        x, y = destination
+        candidates = [
+            (x + dx * 0.25, y + dy * 0.25)
+            for radius in range(0, 9)
+            for dx in range(-radius, radius + 1)
+            for dy in range(-radius, radius + 1)
+            if max(abs(dx), abs(dy)) == radius
+        ]
+        candidates = [
+            (min(NX - 0.3, max(0.3, px)), min(NY - 0.3, max(0.3, py)))
+            for px, py in candidates
+        ]
+        candidates = sorted(set(candidates), key=lambda point: math.hypot(point[0] - x, point[1] - y))
+        for point in candidates:
+            if walkable(*point):
+                path = plan(self.room.person.pos, point)
+                if path:
+                    return path
+        return None
+
+    def _move_to(self, destination, action=None, facing=None):
+        if action == "shower":
+            path = self._nearest_path(self.shower_entry)
+            if path:
+                # The enclosure is normally blocked; enter it only for the shower action.
+                path.append(destination)
+        else:
+            path = self._nearest_path(destination)
+        if not path:
+            return False
+        person = self.room.person
+        person.path = path
+        person.state = "walk"
+        self.pending_action = action
+        self.pending_facing = facing
+        self.walking_to_click = action is None
+        self.leaving_shower = False
+        self.action = None
+        self.action_time = 0.0
+        return True
+
+    def _hit_image(self, name, pos):
+        image = self.room.img[name]
+        rect = image.get_rect(topleft=IMG_POS[name])
+        if not rect.collidepoint(pos):
+            return False
+        mask = self.image_masks[name]
+        return bool(mask.get_at((pos[0] - rect.x, pos[1] - rect.y)))
+
+    def handle_click(self, pos):
+        if self.menu_rect:
+            for rect, (_, action) in zip(self.option_rects, self.menu_options):
+                if rect.collidepoint(pos):
+                    self.menu_rect = None
+                    self._move_to(self.menu_destination, action, self.menu_facing)
+                    return True
+            if self.menu_rect.collidepoint(pos):
+                self.menu_rect = None
+                return True
+            self.menu_rect = None
+
+        for name in self.INTERACTIVE_OBJECTS:
+            if name in self.room.img and self._hit_image(name, pos):
+                options, destination, facing = self.FURNITURE_ACTIONS[name]
+                action = options[0][1]
+                destination = self.HOUSE_DESTINATIONS[HOUSE["key"]].get(action, destination)
+                self._clear_marker()
+                anchor = "shower_base" if name == "glass" else name
+                furniture_rect = self.room.img[anchor].get_rect(topleft=IMG_POS[anchor])
+                self._open_menu(furniture_rect, options, destination, facing)
+                return True
+        if any(self._hit_image(name, pos) for name in IMG_POS):
+            self._clear_marker()
+            return True
+
+        sx, sy = pos
+        sum_xy = 2 * (sy - OY) / TH
+        diff_xy = 2 * (sx - OX) / TW
+        world = ((sum_xy + diff_xy) / 2, (sum_xy - diff_xy) / 2)
+        if not (0 <= world[0] <= NX and 0 <= world[1] <= NY):
+            return False
+        self._clear_marker()
+        self.marker_pos = pos
+        self.marker_time = 0.0
+        if self._move_to(world):
+            self.marker_target = tuple(self.room.person.path[-1])
+        else:
+            self._clear_marker()
+        return True
+
+    def update(self, dt):
+        self.marker_time += dt
+        if self.marker_target is not None:
+            person = self.room.person
+            arrived = math.hypot(person.pos[0] - self.marker_target[0],
+                                 person.pos[1] - self.marker_target[1]) <= 0.05
+            path_changed = person.path and tuple(person.path[-1]) != self.marker_target
+            if arrived or path_changed or not person.path:
+                self._clear_marker()
+        if self.walking_to_click or self.leaving_shower:
+            person = self.room.person
+            person.update(dt, allow_pause=False)
+            if not person.path:
+                self.walking_to_click = False
+                self.leaving_shower = False
+            return True
+        if not self.pending_action and not self.action:
+            return False
+
+        person = self.room.person
+        if self.pending_action:
+            if person.path:
+                person.state = "walk"
+                person.update(dt, allow_pause=False)
+            if not person.path:
+                self.action = self.pending_action
+                self.pending_action = None
+                if self.pending_facing is not None:
+                    person.facing = self.pending_facing
+                self.pending_facing = None
+                self.action_time = 0.0
+                person.state, person.timer = "idle", 1e9
+            return True
+
+        self.action_time += dt
+        person.state, person.timer = "idle", 1e9
+        if self.action in ("sleep", "shower", "wash", "open", "toilet"):
+            duration = {"sleep": 8.0, "shower": 5.0, "wash": 4.0, "open": 3.0, "toilet": 5.0}[self.action]
+            if self.action_time < duration:
+                return True
+            if self.action == "shower":
+                self.action = None
+                person.path = [self.shower_entry]
+                person.state = "walk"
+                self.leaving_shower = True
+                return True
+            self.action = None
+            person.idle(1.0)
+        return True
+
+    @staticmethod
+    def sitting_rect(sprite, chair_rect):
+        offset = 3 if "chair" in HOUSE.get("flip", ()) else -3
+        return sprite.get_rect(midbottom=(chair_rect.centerx + offset, chair_rect.bottom - 22 + round(SPR_SCALE)))
+
+    def draw_pose(self, screen):
+        if not self.action:
+            return False
+
+        person = self.room.person
+        fx, fy = person.feet()
+        sprite = self.room.action_sprites.get(self.action)
+        furniture = {"sit": "chair", "sleep": "bed", "toilet": "toilet"}.get(self.action)
+        flipped = furniture in HOUSE.get("flip", ())
+        if sprite is not None and flipped:
+            sprite = pygame.transform.flip(sprite, True, False)
+        if self.action == "sleep":
+            if sprite is None:
+                source = self.room.img_chara[(person.facing, 0)]
+                sprite = pygame.transform.rotate(source, 90)
+            bed_rect = self.room.img["bed"].get_rect(topleft=IMG_POS["bed"])
+            rect = sprite.get_rect(center=(bed_rect.centerx + (-4 if flipped else 4), bed_rect.centery - 12))
+        else:
+            if sprite is None:
+                if self.action == "open":
+                    return False
+                source = self.room.img_chara[(person.facing, 0)]
+                height = max(1, round(source.get_height() * 0.68))
+                sprite = pygame.transform.smoothscale(source, (source.get_width(), height))
+            elif self.action == "desk_sit":
+                chair_rect = self.room.img["desk_chair"].get_rect(topleft=IMG_POS["desk_chair"])
+                fx = chair_rect.centerx + 3
+                fy = chair_rect.bottom - 10
+            elif self.action in ("sit", "toilet"):
+                furniture = "chair" if self.action == "sit" else "toilet"
+                furniture_rect = self.room.img[furniture].get_rect(topleft=IMG_POS[furniture])
+                fx, fy = furniture_rect.midbottom
+                if self.action == "sit":
+                    screen.blit(sprite, self.sitting_rect(sprite, furniture_rect))
+                    return True
+                fx += 10 if flipped else -10
+                fy -= 2
+            if sprite is not None and self.action == "wash":
+                sink_x, sink_y = IMG_POS["sink"]
+                fx = sink_x + 42
+                fy = sink_y + 53
+            elif self.action == "open":
+                fridge_x, fridge_y = IMG_POS["fridge"]
+                fx = fridge_x + 80
+                fy = fridge_y + 107
+            rect = sprite.get_rect(midbottom=(fx, fy + round(SPR_SCALE)))
+        screen.blit(sprite, rect)
+        if self.action == "wash" and "wash" in self.room.action_sprites:
+            # Splash around the hands, using the rendered sprite as the anchor.
+            for i, offset in enumerate((4, 8, 12)):
+                drop_x = rect.left + round(rect.width * offset / 45)
+                rise = round((self.action_time * 16 + i * 2) % 6)
+                drop_y = rect.top + round(rect.height * (49 - rise) / 85)
+                pygame.draw.line(screen, (130, 205, 245), (drop_x, drop_y), (drop_x, drop_y + 1))
+        elif self.action == "shower":
+            for i in range(4):
+                drop_x = round(fx + math.sin(self.action_time * 5 + i) * (8 + i * 2))
+                drop_y = round(fy - 28 - (self.action_time * 35 + i * 13) % 38)
+                pygame.draw.line(screen, (130, 205, 245), (drop_x, drop_y), (drop_x - 2, drop_y + 5), 2)
+        return True
+
+    def draw(self, screen):
+        if self.marker_pos:
+            x, y = self.marker_pos
+            pulse = round(abs(math.sin(self.marker_time * 5)) * 2)
+            pygame.draw.ellipse(screen, (255, 245, 125), (x - 11 - pulse, y - 5 - pulse, 22 + pulse * 2, 10 + pulse * 2), 2)
+            pygame.draw.circle(screen, (255, 255, 220), (x, y), 3)
+        if self.menu_rect:
+            mouse = pygame.mouse.get_pos()
+            for rect, (label, action) in zip(self.option_rects, self.menu_options):
+                image = self.button_images.get(action)
+                if image is not None:
+                    screen.blit(image, rect.topleft)
+                    continue
+                hover = rect.collidepoint(mouse)
+                pygame.draw.rect(screen, (70, 65, 58) if hover else (45, 43, 40), rect, border_radius=5)
+                pygame.draw.rect(screen, (230, 220, 200), rect, 1, border_radius=5)
+                text = self.menu_font.render(label, True, (255, 255, 245))
+                screen.blit(text, text.get_rect(center=rect.center))
+
+
+# === 가구 상호작용과 바닥 클릭 이동 끝 ===
 
 def main():
     os.chdir(os.path.dirname(os.path.abspath(__file__)))     # 어디서 실행해도 img 폴더를 찾도록
@@ -822,6 +1472,9 @@ def main():
                 continue
             if e.type == pygame.QUIT:
                 running = False
+            elif room.furniture_shop_open:
+                if room.furniture_shop.handle(e, room):
+                    room.furniture_shop_open = False
             elif e.type == pygame.KEYDOWN:
                 if e.key == pygame.K_ESCAPE:
                     running = False
@@ -836,6 +1489,10 @@ def main():
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 if room.btn_rect.collidepoint(e.pos):
                     room.menu = MiniGameMenu()
+                elif room.furniture_rect.collidepoint(e.pos):
+                    room.house_open = False
+                    room.interactions.menu_rect = None
+                    room.furniture_shop_open = True
                 elif room.sel_rect.collidepoint(e.pos):
                     room.house_open = not room.house_open                   # 집 선택 목록 열기/닫기
                 elif room.house_button_at(e.pos):
@@ -843,6 +1500,7 @@ def main():
                     room.house_open = False
                 else:
                     room.house_open = False
+                    room.interactions.handle_click(e.pos)
         room.update(dt)
         if room.menu:
             room.menu.update(dt)
