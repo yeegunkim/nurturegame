@@ -387,23 +387,45 @@ def _space_dir(name):
     return "furniture/kitchen"
 
 
+
+# 인테리어 배경은 레이어(벽/바닥/창문/문 ...)별 PNG 로 나눠서 불러옴. (통짜 배경 이미지는 쓰지 않음)
+ROOM_LAYERS = {
+    "banjiha":   ["wall", "floor_room", "floor_toilet", "floor_entry", "window", "mirror", "door"],
+    "apartment": ["wall_room", "wall_corridor", "floor_room", "floor_toilet", "floor_entry", "floor_corridor",
+                  "window_room", "elevator", "door"],
+    "house":     ["wall", "floor_room", "floor_toilet", "floor_entry", "window", "mirror", "door"],
+}
+
+
+def load_room_layers(key):
+    """레이어 PNG 를 불러와 (합친 배경, {레이어이름: Surface}) 로 돌려줌 (그리는 순서: 벽 -> 바닥 -> 창문/거울/문)"""
+    layers = {}
+    for name in ROOM_LAYERS[key]:
+        path = "img/background/%s/%s_interior_%s.png" % (key, key, name)
+        layers[name] = pygame.image.load(path).convert_alpha()      # 파일이 없으면 어떤 파일인지 오류로 알려 줌
+    room = pygame.Surface(next(iter(layers.values())).get_size(), pygame.SRCALPHA)
+    for surf in layers.values():
+        room.blit(surf, (0, 0))
+    return room, layers
+
+
 HOUSES = [
     dict(key="banjiha", name="반지하", locked=False, depth="key",           # 허름한 반지하 원룸 (옛 '오피스텔' 원룸)
-         town="img/background/banjiha/banjiha_exterior.png", room="img/background/banjiha/banjiha_interior.png",
+         town="img/background/banjiha/banjiha_exterior.png",
          NX=NX, NY=NY, OX=OX, OY=OY,
          OBST=dict(OBST, counter=(0.08, 2.50, 0.78, 4.50), fridge=(0.08, 4.50, 0.80, 5.20)),   # 주방을 화장실 칸막이 쪽으로 붙임 (현관문 자리 확보)
          IMG_POS=dict(IMG_POS, kitchen=(337, 216), fridge=(304, 307)),
          IMG_DIR=IMG_DIR, IMG_KEY=IMG_KEY,
          start=(3.8, 3.4)),
     dict(key="apartment", name="아파트", locked=False, depth="rect",
-         town="img/background/apartment/apartment_exterior.png", room="img/background/apartment/apartment_interior.png",
+         town="img/background/apartment/apartment_exterior.png",
          NX=12, NY=5, OX=382, OY=229, OBST=APT_OBST,
          IMG_POS={n: p for n, p, r, l in APT_ITEMS},
          IMG_DIR={n: _space_dir(n) for n, p, r, l in APT_ITEMS}, flip=FLIP_ITEMS,
          IMG_KEY={},
          items=APT_ITEMS, start=(3.0, 3.8)),
     dict(key="house", name="주택", locked=False, depth="rect",          # 마당이 있는 쓰리룸 단독주택
-         town="img/background/house/house_exterior.png", room="img/background/house/house_interior.png",
+         town="img/background/house/house_exterior.png",
          front="img/background/house/house_exterior_front.png",
          NX=10, NY=8, OX=502, OY=217, OBST=HOUSE_OBST,
          IMG_POS={n: p for n, p, r, l in HOUSE_ITEMS},
@@ -943,14 +965,17 @@ class Room:
         apply_house(cfg)
         if key not in self._cache:
             town = pygame.image.load(cfg["town"]).convert()                    # 집마다 다른 배경화면
-            room = pygame.image.load(cfg["room"]).convert_alpha()
+            room, room_layers = load_room_layers(key)
             imgs = {n: pygame.image.load("img/" + IMG_DIR[n] + "/" + n + ".png").convert_alpha() for n in IMG_POS}
             for n in cfg.get("flip", ()):                                       # 좌우 반전해서 쓰는 가구
                 if n in imgs:
                     imgs[n] = pygame.transform.flip(imgs[n], True, False)
             front = pygame.image.load(cfg["front"]).convert_alpha() if cfg.get("front") else None   # 방 위에 덮어 그리는 앞 레이어(마당 울타리 등)
             self._cache[key] = (town, room, imgs, front)
+            self.bg_layers_cache = getattr(self, "bg_layers_cache", {})
+            self.bg_layers_cache[key] = room_layers
         self.img_town, self.img_bg, self.base_images, self.img_front = self._cache[key]
+        self.bg_layers = self.bg_layers_cache[key]          # 레이어별 배경 (wall, floor_room, window ...)
         self.img = self.base_images.copy()
         self.mirror = None
         for folder, items in FurnitureShop.CATEGORIES.values():
