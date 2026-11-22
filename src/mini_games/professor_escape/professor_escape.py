@@ -4,21 +4,23 @@ import sys
 import os
 import math
 
-pygame.init()
-
 # ==========================================
 # 기본 설정
 # ==========================================
 
 W, H = 1100, 720
-screen = pygame.display.set_mode((W, H))
-pygame.display.set_caption("강남대 탈출")
-clock = pygame.time.Clock()
+screen = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
+print("현재 파이썬 파일 위치:", BASE_DIR)
+print("이미지 파일 존재 여부:", os.path.exists(
+    os.path.join(BASE_DIR, "wong.png")
+))
+print("현재 폴더 파일 목록:", os.listdir(BASE_DIR))
 PLAYER_IMAGE = pygame.image.load(
-    os.path.join(os.path.dirname(__file__), "image", "wong.png")
+    os.path.join(BASE_DIR, "wong.png")
 ).convert_alpha()
 
 def korean_font(size, bold=False):
@@ -1144,14 +1146,8 @@ def draw_end(won, distance):
     text("최종 기록", SMALL, PURPLE, 550, 355, True)
     text(f"{int(distance)}m", BIG, DARK_PINK, 550, 400, True)
 
-    button(pygame.Rect(405, 475, 290, 70), "R 다시 도전하기")
-
-    text(
-        "R 키를 눌러 다시 시작하세요",
-        SMALL,
-        INK,
-        550, 590, True
-    )
+    button(pygame.Rect(405, 465, 290, 65), "R 다시 도전하기")
+    button(pygame.Rect(405, 550, 290, 65), "메인 화면으로")
 
 
 # ==========================================
@@ -1204,28 +1200,45 @@ won = False
 
 
 # ==========================================
-# 메인 루프
+# 메인 프로그램 연동
 # ==========================================
 
-running = True
+class Game:
+    def __init__(self, game_screen):
+        global screen, intro_elapsed, ending_elapsed
+        global player_x, health, distance, obstacles, spawn_timer, game_speed
+        global road_scroll, decor_scroll, speech, speech_timer
+        global game_state, loading_progress, loading_time, won
 
-while running:
+        screen = game_screen
+        self.running = True
+        self.return_to_room = False
 
-    dt = min(clock.tick(60) / 1000, .04)
+        intro_elapsed = 0.0
+        ending_elapsed = 0.0
+        player_x = 550.0
+        health = 5
+        distance = 0.0
+        obstacles = []
+        spawn_timer = 0.0
+        game_speed = .42
+        road_scroll = 0.0
+        decor_scroll = 0.0
+        speech = ""
+        speech_timer = 0.0
+        game_state = "loading"
+        loading_progress = 0.0
+        loading_time = 0.0
+        won = False
 
-    for event in pygame.event.get():
+    def handle(self, event):
+        global intro_elapsed, game_state
 
-        if event.type == pygame.QUIT:
-            running = False
-
-        elif event.type == pygame.KEYDOWN:
-
+        if event.type == pygame.KEYDOWN:
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-
                 if game_state == "start":
                     intro_elapsed = 0.0
                     game_state = "intro"
-
                 elif game_state == "intro":
                     reset()
 
@@ -1233,272 +1246,138 @@ while running:
                 reset()
 
             elif event.key == pygame.K_ESCAPE:
-
                 if game_state == "playing":
                     game_state = "paused"
-
                 elif game_state == "paused":
                     game_state = "playing"
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-
             if game_state == "start":
-
                 if pygame.Rect(405, 545, 290, 70).collidepoint(event.pos):
                     intro_elapsed = 0.0
                     game_state = "intro"
 
             elif game_state == "gameover":
-
-                if pygame.Rect(405, 475, 290, 70).collidepoint(event.pos):
+                if pygame.Rect(405, 465, 290, 65).collidepoint(event.pos):
                     reset()
-
-    # ======================================
-    # 로딩
-    # ======================================
-
-    if game_state == "loading":
-
-        loading_progress = min(1, loading_progress + dt * .65)
-
-        draw_loading(loading_progress)
-
-        if loading_progress >= 1:
-            loading_time += dt
-
-            if loading_time > .25:
-                game_state = "start"
-
-    # ======================================
-    # 시작 화면
-    # ======================================
-
-    elif game_state == "start":
-
-        draw_start()
-
-    # ======================================
-    # 오프닝
-    # ======================================
-
-    elif game_state == "intro":
-
-        intro_elapsed += dt
-
-        draw_intro(intro_elapsed)
-
-        if intro_elapsed >= INTRO_DURATION:
-            reset()
-
-    # ======================================
-    # 게임 플레이
-    # ======================================
-
-    elif game_state == "playing":
-
-        draw_background(dt)
-
-        keys = pygame.key.get_pressed()
-
-        if keys[pygame.K_LEFT] or keys[pygame.K_a]:
-            player_x -= 360 * dt
-
-        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
-            player_x += 360 * dt
-
-        player_x = max(PLAYER_MIN, min(PLAYER_MAX, player_x))
-
-        distance += 10 * dt
-        spawn_timer += dt
-
-        spawn_interval = max(.65, 1.25 - distance / 1800)
-
-        if spawn_timer >= spawn_interval:
-
-            obstacles.append({
-                "lane": random.randint(0, 2),
-                "depth": 0.0,
-                "type": random.choice(["book", "desk", "cone"]),
-                "hit": False
-            })
-
-            spawn_timer = 0
-
-        game_speed = .42 + distance / 1800
-
-        player_rect = pygame.Rect(
-            int(player_x - 28),
-            PLAYER_Y - 35,
-            56,
-            85
-        )
-
-        for ob in obstacles[:]:
-
-            ob["depth"] += game_speed * dt
-
-            d = ob["depth"]
-
-            y = HORIZON + d * (ROAD_BOTTOM - HORIZON)
-            x = lane_x(ob["lane"], d)
-
-            ww, hh = {
-                "book": (48, 38),
-                "desk": (62, 48),
-                "cone": (38, 48)
-            }[ob["type"]]
-
-            scale = .18 + d * 1.05
-
-            obstacle_rect = pygame.Rect(
-                int(x - ww * scale / 2),
-                int(y - hh * scale / 2),
-                max(5, int(ww * scale)),
-                max(5, int(hh * scale))
-            )
-
-            if (
-                not ob["hit"]
-                and .83 <= d <= 1.0
-                and player_rect.colliderect(obstacle_rect)
-            ):
-
-                health -= 1
-                ob["hit"] = True
-
-                speech = "곤니찌와"
-                speech_timer = 1.0
-
-            draw_obstacle(ob)
-
-            if d > 1.15:
-                obstacles.remove(ob)
-
-        if distance >= 500 and distance < 510 and speech_timer <= 0:
-            speech = "아리가또!"
-            speech_timer = 1.2
-
-        if speech_timer > 0:
-
-            bubble = pygame.Rect(
-                int(player_x + 25),
-                390,
-                210,
-                48
-            )
-
-            pygame.draw.ellipse(screen, WHITE, bubble)
-            pygame.draw.ellipse(screen, (255, 190, 215), bubble, 2)
-
-            text(
-                speech,
-                SMALL,
-                INK,
-                bubble.centerx,
-                bubble.centery,
-                True
-            )
-
-            speech_timer -= dt
-
-        draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
-
-        # 상단 UI
-        panel(
-            pygame.Rect(20, 12, 1060, 90),
-            WHITE,
-            (255, 194, 216),
-            18,
-            2
-        )
-
-        text(
-            f"DISTANCE  {int(distance)}m",
-            SMALL,
-            PURPLE,
-            45, 25
-        )
-
-        pygame.draw.rect(
-            screen,
-            (255, 225, 237),
-            (45, 65, 400, 15),
-            border_radius=7
-        )
-
-        pygame.draw.rect(
-            screen,
-            DARK_PINK,
-            (45, 65, int(400 * min(distance / 1000, 1)), 15),
-            border_radius=7
-        )
-
-        text("HEALTH", SMALL, PURPLE, 850, 25)
-
-        for i in range(5):
-            heart(
-                950 + i * 23,
-                67,
-                18,
-                RED if i < health else (235, 220, 226)
-            )
-
-        if health <= 0:
-            won = False
-            game_state = "gameover"
-
-        elif distance >= 1000:
-            won = True
-            ending_elapsed = 0.0
-            game_state = "ending"
-
-    # ======================================
-    # 탈출 성공 엔딩
-    # ======================================
-
-    elif game_state == "ending":
-
-        ending_elapsed += dt
-
-        draw_ending(ending_elapsed)
-
-        if ending_elapsed >= ENDING_DURATION:
-            game_state = "gameover"
-
-    # ======================================
-    # 일시정지
-    # ======================================
-
-    elif game_state == "paused":
-
-        draw_background(0)
-
-        for ob in obstacles:
-            draw_obstacle(ob)
-
-        draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
-
-        panel(pygame.Rect(300, 250, 500, 220))
-
-        text("일시정지", TITLE, DARK_PINK, 550, 330, True)
-
-        text(
-            "ESC 키를 누르면 계속합니다",
-            SMALL,
-            INK,
-            550, 405, True
-        )
-
-    # ======================================
-    # 게임 종료 화면
-    # ======================================
-
-    elif game_state == "gameover":
-
-        draw_end(won, distance)
-
-    pygame.display.flip()
-
-
-pygame.quit()
-sys.exit()
+                elif pygame.Rect(405, 550, 290, 65).collidepoint(event.pos):
+                    self.return_to_room = True
+                    self.running = False
+                    return False
+
+        return True
+
+    def update(self, dt):
+        global intro_elapsed, ending_elapsed, game_state
+        global loading_progress, loading_time, player_x, health, distance
+        global obstacles, spawn_timer, game_speed, speech, speech_timer
+        global won
+
+        if game_state == "loading":
+            loading_progress = min(1, loading_progress + dt * .65)
+            draw_loading(loading_progress)
+            if loading_progress >= 1:
+                loading_time += dt
+                if loading_time > .25:
+                    game_state = "start"
+
+        elif game_state == "start":
+            draw_start()
+
+        elif game_state == "intro":
+            intro_elapsed += dt
+            draw_intro(intro_elapsed)
+            if intro_elapsed >= INTRO_DURATION:
+                reset()
+
+        elif game_state == "playing":
+            draw_background(dt)
+            keys = pygame.key.get_pressed()
+            if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+                player_x -= 360 * dt
+            if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+                player_x += 360 * dt
+            player_x = max(PLAYER_MIN, min(PLAYER_MAX, player_x))
+
+            distance += 10 * dt
+            spawn_timer += dt
+            spawn_interval = max(.65, 1.25 - distance / 1800)
+            if spawn_timer >= spawn_interval:
+                obstacles.append({
+                    "lane": random.randint(0, 2),
+                    "depth": 0.0,
+                    "type": random.choice(["book", "desk", "cone"]),
+                    "hit": False
+                })
+                spawn_timer = 0
+
+            game_speed = .42 + distance / 1800
+            player_rect = pygame.Rect(int(player_x - 28), PLAYER_Y - 35, 56, 85)
+            for ob in obstacles[:]:
+                ob["depth"] += game_speed * dt
+                d = ob["depth"]
+                y = HORIZON + d * (ROAD_BOTTOM - HORIZON)
+                x = lane_x(ob["lane"], d)
+                ww, hh = {"book": (48, 38), "desk": (62, 48), "cone": (38, 48)}[ob["type"]]
+                scale = .18 + d * 1.05
+                obstacle_rect = pygame.Rect(
+                    int(x - ww * scale / 2), int(y - hh * scale / 2),
+                    max(5, int(ww * scale)), max(5, int(hh * scale))
+                )
+                if not ob["hit"] and .83 <= d <= 1.0 and player_rect.colliderect(obstacle_rect):
+                    health -= 1
+                    ob["hit"] = True
+                    speech = "곤니찌와"
+                    speech_timer = 1.0
+                draw_obstacle(ob)
+                if d > 1.15:
+                    obstacles.remove(ob)
+
+            if 500 <= distance < 510 and speech_timer <= 0:
+                speech = "아리가또!"
+                speech_timer = 1.2
+            if speech_timer > 0:
+                bubble = pygame.Rect(int(player_x + 25), 390, 210, 48)
+                pygame.draw.ellipse(screen, WHITE, bubble)
+                pygame.draw.ellipse(screen, (255, 190, 215), bubble, 2)
+                text(speech, SMALL, INK, bubble.centerx, bubble.centery, True)
+                speech_timer -= dt
+
+            draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
+            panel(pygame.Rect(20, 12, 1060, 90), WHITE, (255, 194, 216), 18, 2)
+            text(f"DISTANCE  {int(distance)}m", SMALL, PURPLE, 45, 25)
+            pygame.draw.rect(screen, (255, 225, 237), (45, 65, 400, 15), border_radius=7)
+            pygame.draw.rect(screen, DARK_PINK, (45, 65, int(400 * min(distance / 1000, 1)), 15), border_radius=7)
+            text("HEALTH", SMALL, PURPLE, 850, 25)
+            for i in range(5):
+                heart(950 + i * 23, 67, 18, RED if i < health else (235, 220, 226))
+
+            if health <= 0:
+                won = False
+                game_state = "gameover"
+            elif distance >= 1000:
+                won = True
+                ending_elapsed = 0.0
+                game_state = "ending"
+
+        elif game_state == "ending":
+            ending_elapsed += dt
+            draw_ending(ending_elapsed)
+            if ending_elapsed >= ENDING_DURATION:
+                game_state = "gameover"
+
+        elif game_state == "paused":
+            draw_background(0)
+            for ob in obstacles:
+                draw_obstacle(ob)
+            draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
+            panel(pygame.Rect(300, 250, 500, 220))
+            text("일시정지", TITLE, DARK_PINK, 550, 330, True)
+            text("ESC 키를 누르면 계속합니다", SMALL, INK, 550, 405, True)
+
+        elif game_state == "gameover":
+            draw_end(won, distance)
+
+    def draw(self):
+        # 기존 게임 함수들이 update() 안에서 화면을 그리므로 별도 렌더링은 필요하지 않습니다.
+        pass
