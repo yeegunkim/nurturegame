@@ -71,6 +71,18 @@ def blocked(x, y, m=0.22):
     return False
 
 
+def wall_between(a, b):
+    """a-b 직선이 벽(칸막이: 이름이 p_ 또는 wall 로 시작)을 가로지르면 True"""
+    n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05))
+    for i in range(n + 1):
+        x = a[0] + (b[0] - a[0]) * i / n
+        y = a[1] + (b[1] - a[1]) * i / n
+        for name, (x0, y0, x1, y1) in OBST.items():
+            if name.startswith(("p_", "wall")) and x0 <= x <= x1 and y0 <= y <= y1:
+                return True
+    return False
+
+
 def seg_clear(a, b):
     n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.08))
     for i in range(n + 1):
@@ -1357,7 +1369,7 @@ class InteractionController:
         ]
         candidates = sorted(set(candidates), key=lambda point: math.hypot(point[0] - x, point[1] - y))
         for point in candidates:
-            if walkable(*point):
+            if walkable(*point) and not wall_between(point, destination):      # 벽 반대편 칸은 제외 (벽 뚫고 이동 방지)
                 path = plan(start or self.room.person.pos, point)
                 if path:
                     return path
