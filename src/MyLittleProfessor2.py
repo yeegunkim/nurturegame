@@ -1505,12 +1505,59 @@ class InteractionController:
 
 # === 가구 상호작용과 바닥 클릭 이동 끝 ===
 
+# ----------------------------------------------------------------------------
+# 인트로 화면 전용 영역 (기존 게임 로직과 완전히 분리)
+# ----------------------------------------------------------------------------
+def show_intro(screen, clock):
+    """게임 시작 전 픽셀 아트 화면 2장을 2.6초 간격으로 반복 표시."""
+    intro_dir = r"C:\Users\chaem\nurturegame3\src\img\ntro"
+    try:
+        frames = [pygame.image.load(os.path.join(intro_dir, filename)).convert()
+                  for filename in ("intro_fire.png", "intro_calm.png")]
+    except (OSError, pygame.error) as exc:
+        # 인트로 파일이 없어도 기존 게임은 정상 실행되도록 처리합니다.
+        print("[인트로] 이미지 파일을 불러올 수 없어 인트로를 생략합니다:", exc,
+              file=sys.stderr)
+        return True
+
+    frames = [image if image.get_size() == (W, H)
+              else pygame.transform.scale(image, (W, H)) for image in frames]
+    start_button = pygame.Rect(250, 567, 600, 147)
+    switch_ms = 2600  # 기존 약 6초 → 2.6초: 더 빠르게 장면 전환
+    started_at = pygame.time.get_ticks()
+
+    while True:
+        clock.tick(FPS)
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    return False
+                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                    return True
+            if (event.type == pygame.MOUSEBUTTONUP and event.button == 1
+                    and start_button.collidepoint(event.pos)):
+                return True
+
+        frame_index = ((pygame.time.get_ticks() - started_at) // switch_ms) % 2
+        screen.blit(frames[frame_index], (0, 0))
+
+        # 이미지 자체의 '게임 시작' 버튼을 클릭할 수 있게 하고, 마우스 오버만 강조합니다.
+        if start_button.collidepoint(pygame.mouse.get_pos()):
+            pygame.draw.rect(screen, (255, 243, 149), start_button, 4, border_radius=18)
+        pygame.display.flip()
+
+
 def main():
     os.chdir(os.path.dirname(os.path.abspath(__file__)))     # 어디서 실행해도 img 폴더를 찾도록
     pygame.init()
     pygame.display.set_caption("Isometric Room")
     screen = pygame.display.set_mode((W, H))
     clock = pygame.time.Clock()
+    if not show_intro(screen, clock):
+        pygame.quit()
+        return
     room = Room()
     running = True
     while running:
