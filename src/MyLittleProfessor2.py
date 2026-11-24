@@ -77,6 +77,18 @@ def blocked(x, y, m=0.22):
     return False
 
 
+def wall_between(a, b):
+    """a-b 직선이 벽(칸막이: 이름이 p_ 또는 wall 로 시작)을 가로지르면 True"""
+    n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05))
+    for i in range(n + 1):
+        x = a[0] + (b[0] - a[0]) * i / n
+        y = a[1] + (b[1] - a[1]) * i / n
+        for name, (x0, y0, x1, y1) in OBST.items():
+            if name.startswith(("p_", "wall")) and x0 <= x <= x1 and y0 <= y <= y1:
+                return True
+    return False
+
+
 def seg_clear(a, b):
     n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.08))
     for i in range(n + 1):
@@ -158,6 +170,7 @@ def screen_facing(dx, dy, prev):
 
 
 class Person:
+    FAST_SPEED = 1.8 
     SPEED = 1.1                                     # 타일/초
 
     def __init__(self):
@@ -387,23 +400,44 @@ def _space_dir(name):
     return "furniture/kitchen"
 
 
+# 인테리어 배경은 레이어(벽/바닥/창문/문 ...)별 PNG 로 나눠서 불러옴. (통짜 배경 이미지는 쓰지 않음)
+ROOM_LAYERS = {
+    "banjiha":   ["wall", "floor_room", "floor_toilet", "floor_entry", "window", "mirror", "door"],
+    "apartment": ["wall_room", "wall_corridor", "floor_room", "floor_toilet", "floor_entry", "floor_corridor",
+                  "window_room", "elevator", "door"],
+    "house":     ["wall", "floor_room", "floor_toilet", "floor_entry", "window", "mirror", "door"],
+}
+
+
+def load_room_layers(key):
+    """레이어 PNG 를 불러와 (합친 배경, {레이어이름: Surface}) 로 돌려줌 (그리는 순서: 벽 -> 바닥 -> 창문/거울/문)"""
+    layers = {}
+    for name in ROOM_LAYERS[key]:
+        path = "img/background/%s/%s_interior_%s.png" % (key, key, name)
+        layers[name] = pygame.image.load(path).convert_alpha()      # 파일이 없으면 어떤 파일인지 오류로 알려 줌
+    room = pygame.Surface(next(iter(layers.values())).get_size(), pygame.SRCALPHA)
+    for surf in layers.values():
+        room.blit(surf, (0, 0))
+    return room, layers
+
+
 HOUSES = [
     dict(key="banjiha", name="반지하", locked=False, depth="key",           # 허름한 반지하 원룸 (옛 '오피스텔' 원룸)
-         town="img/background/banjiha/banjiha_exterior.png", room="img/background/banjiha/banjiha_interior.png",
+         town="img/background/banjiha/banjiha_exterior.png",
          NX=NX, NY=NY, OX=OX, OY=OY,
          OBST=dict(OBST, counter=(0.08, 2.50, 0.78, 4.50), fridge=(0.08, 4.50, 0.80, 5.20)),   # 주방을 화장실 칸막이 쪽으로 붙임 (현관문 자리 확보)
          IMG_POS=dict(IMG_POS, kitchen=(337, 216), fridge=(304, 307)),
          IMG_DIR=IMG_DIR, IMG_KEY=IMG_KEY,
          start=(3.8, 3.4)),
     dict(key="apartment", name="아파트", locked=False, depth="rect",
-         town="img/background/apartment/apartment_exterior.png", room="img/background/apartment/apartment_interior.png",
+         town="img/background/apartment/apartment_exterior.png",
          NX=12, NY=5, OX=382, OY=229, OBST=APT_OBST,
          IMG_POS={n: p for n, p, r, l in APT_ITEMS},
          IMG_DIR={n: _space_dir(n) for n, p, r, l in APT_ITEMS}, flip=FLIP_ITEMS,
          IMG_KEY={},
          items=APT_ITEMS, start=(3.0, 3.8)),
     dict(key="house", name="주택", locked=False, depth="rect",          # 마당이 있는 쓰리룸 단독주택
-         town="img/background/house/house_exterior.png", room="img/background/house/house_interior.png",
+         town="img/background/house/house_exterior.png",
          front="img/background/house/house_exterior_front.png",
          NX=10, NY=8, OX=502, OY=217, OBST=HOUSE_OBST,
          IMG_POS={n: p for n, p, r, l in HOUSE_ITEMS},
@@ -691,19 +725,58 @@ CHARA_SIZE = (18, 34)          # chara_*.png 한 장의 크기
 FACINGS = ("down", "left", "right", "up")   # chara_방향_단계.png (단계 0/1/2)
 
 
-# === 가구 동작 이미지 목록 시작 ===
-ACTION_SPRITES = {
-    "sit": "chara_sit_back.png",
-    "desk_sit": "chara_sit_desk.png",
-    "sleep": "chara_sleep.png",
-    "shower": "chara_shower.png",
-    "toilet": "chara_toilet.png",
-    "wash": "chara_wash.png",
-    "open": "chara_open_fridge.png",
+# === 가구 동작 모션 목록 시작 ===
+# 모션 이미지: img/character/motion/<모션이름>_<프레임번호>.png
+#   MOTIONS : 모션 이름 -> (프레임 수, 프레임 하나 시간(초), 기준점 x, 기준점 y)   기준점 = 그림 안에서 발(또는 엉덩이)이 놓일 점 (캐릭터 도트 기준)
+#   MOTION_RES : 도트를 몇 배로 키워 그린 이미지인지 (기본 1).  잠자기는 도트 한 칸을 8칸으로 키운 그림을 비스듬히 돌려서 만듦
+MOTION_DIR = "img/character/"
+MOTION_RES = {"sleep": 8}
+MOTIONS = {
+    "shower":    (4, 0.30, 9, 35),
+    "sit_left":  (2, 0.90, 9, 28),
+    "sit_right": (2, 0.90, 9, 28),
+    "sleep":     (4, 0.70, 20, 20),
+    "toilet":    (2, 0.90, 9, 28),
+    "wash":      (4, 0.25, 8, 33),
+    "fridge":    (3, 0.45, 13, 33),
 }
 
 
-# === 가구 동작 이미지 목록 끝 ===
+def _spec(spot, motion, z=0, key=None, koff=0.05, prect=None, mirror=False, shadow=True, over=(), back=None):
+    """집마다 가구 동작 자리.  spot 모션 하는 자리(x,y) · z 띄울 높이(px) · key/koff 반지하식 그리기 순서(가구 key + koff)
+    prect 아파트·주택식 그리기에서 쓸 캐릭터 영역 · mirror 좌우 반전 · over 캐릭터보다 위에 그릴 가구
+    back=(의자 이름, 등받이 쪽, 높이 비율) 등받이만 캐릭터 위에 다시 그림"""
+    return dict(spot=spot, motion=motion, z=z, key=key, koff=koff, prect=prect, mirror=mirror, shadow=shadow, over=over, back=back)
+
+
+ACT_SPECS = {                       # 집 -> 동작 이름(sit/desk_sit/sleep/shower/toilet/wash/open) -> 자리
+    "banjiha": {
+        "shower": _spec((0.65, 0.65), "shower", key="glass", koff=-0.01, shadow=False),
+        "toilet": _spec((1.80, 0.42), "toilet", z=12, shadow=False),
+        "wash": _spec((0.95, 1.85), "wash"),
+        "open": _spec((1.10, 4.85), "fridge", key="fridge"),
+        "sit": _spec((2.45, 3.90), "sit_left", z=18, key="chair", shadow=False, back=("chair", "right", 0.62)),
+        "sleep": _spec((3.70, 0.95), "sleep", z=12, key="bed", mirror=True, shadow=False),
+    },
+    "apartment": {
+        "shower": _spec((5.15, 0.65), "shower", shadow=False, prect=(5.45, 1.0, 5.85, 1.4), over=("glass",)),
+        "toilet": _spec((4.92, 2.20), "toilet", z=12, mirror=True, shadow=False, prect=(4.9, 2.35, 5.2, 2.65)),
+        "wash": _spec((5.45, 1.55), "wash", prect=(5.3, 1.4, 5.6, 1.7)),
+        "open": _spec((9.20, 2.55), "fridge", prect=(9.05, 2.4, 9.35, 2.7)),
+        "sit": _spec((10.02, 2.65), "sit_right", z=22, shadow=False, prect=(9.87, 2.6, 10.17, 2.9), back=("chair", "left", 0.62)),
+        "sleep": _spec((0.90, 0.95), "sleep", z=12, shadow=False, prect=(2.3, 1.9, 2.6, 2.2)),
+    },
+    "house": {
+        "shower": _spec((0.65, 0.65), "shower", shadow=False, prect=(1.0, 1.0, 1.4, 1.4), over=("glass",)),
+        "toilet": _spec((0.42, 2.20), "toilet", z=12, mirror=True, shadow=False, prect=(0.4, 2.35, 0.7, 2.65)),
+        "wash": _spec((0.95, 1.55), "wash", prect=(0.8, 1.4, 1.1, 1.7)),
+        "open": _spec((4.50, 2.55), "fridge", prect=(4.35, 2.4, 4.65, 2.7)),
+        "sit": _spec((5.22, 2.45), "sit_right", z=22, shadow=False, prect=(5.07, 2.4, 5.37, 2.7), back=("chair", "left", 0.62)),
+        "desk_sit": _spec((5.97, 6.40), "sit_right", z=14, shadow=False, prect=(5.87, 6.3, 6.17, 6.6)),
+        "sleep": _spec((0.90, 5.65), "sleep", z=12, shadow=False, prect=(2.3, 6.5, 2.6, 6.8)),
+    },
+}
+# === 가구 동작 모션 목록 끝 ===
 
 # === 가구 상점 화면과 선택 처리 시작 ===
 class FurnitureShop:
@@ -1065,41 +1138,90 @@ class Room:
             p.pos[0] = min(max(p.pos[0], 0.3), NX - 0.3)
             p.pos[1] = min(max(p.pos[1], 0.3), NY - 0.3)
 
-    # === 의자 가림 처리와 가구 그리기 시작 ===
-    def _make_occupied_chair(self):
-        chair = self.img["chair"]
-        sprite = self.action_sprites.get("sit")
-        if sprite is None:
-            return chair
-
-        seat = pygame.Surface(chair.get_size(), pygame.SRCALPHA)
-        # The seat is left of the backrest. Keep the backrest and legs in front.
-        pygame.draw.polygon(seat, (0, 0, 0, 255), [(0, 27), (16, 18), (16, 39), (4, 33), (0, 32)])
-        if "chair" in HOUSE.get("flip", ()):
-            seat = pygame.transform.flip(seat, True, False)
-            sprite = pygame.transform.flip(sprite, True, False)
-        sprite_rect = self.interactions.sitting_rect(sprite, chair.get_rect())
-        # Leave the chair opaque over the feet at the bottom of the sitting sprite.
-        body_rect = sprite.get_rect()
-        body_rect.height -= round(4 * SPR_SCALE)
-        overlap = pygame.mask.from_surface(seat).overlap_mask(
-            pygame.mask.from_surface(sprite.subsurface(body_rect)), sprite_rect.topleft
-        )
-        cutout = overlap.to_surface(
-            surface=pygame.Surface(chair.get_size(), pygame.SRCALPHA),
-            setcolor=(0, 0, 0, 255), unsetcolor=(0, 0, 0, 0)
-        )
-        occupied = chair.copy()
-        occupied.blit(cutout, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
-        return occupied
-
+# === 가구 그리기와 캐릭터 앞뒤 순서 시작 ===
     def draw_img(self, screen, name):
-        image = self.img[name]
-        if name == "chair" and self.show_person and self.interactions.action == "sit":
-            image = self.occupied_chair
-        screen.blit(image, IMG_POS[name])
+        screen.blit(self.img[name], IMG_POS[name])
 
-    # === 의자 가림 처리와 가구 그리기 끝 ===
+    def person_over(self):
+        """걸어다닐 때 캐릭터를 그 가구보다 위(앞)에 그려야 하는 가구 이름들: 냉장고 근처, 샤워·볼일 직후"""
+        ic = self.interactions
+        if ic.action is not None or ic.pending_action:
+            return ()
+        px, py = self.person.pos
+        names = []
+        fr = OBST.get("fridge")
+        if fr and fr[0] - 0.9 <= px <= fr[2] + 0.9 and fr[1] - 0.9 <= py <= fr[3] + 0.9:
+            names.append("fridge")
+        gl = DEPTH_RECT.get("glass")
+        if gl and "shower_base" in self.img and gl[0] - 0.8 <= px <= gl[2] + 0.8 and gl[1] - 0.8 <= py <= gl[3] + 0.8:
+            names.append("shower_base")                          # 샤워부스 근처를 걸을 때 바닥판은 캐릭터 아래
+        if gl and "glass" in self.img and gl[0] - 0.3 <= px <= gl[2] + 0.3 and gl[1] - 0.3 <= py <= gl[3] + 0.3:
+            names.append("glass")                                # 부스 안을 걸을 때는 반지하처럼 유리보다 위
+        if ic.boost:
+            (bx, by), radius, boost_names = ic.boost
+            if math.hypot(px - bx, py - by) <= radius:
+                names.extend(boost_names)
+            else:
+                ic.boost = None
+        return tuple(n for n in names if n in self.img)
+
+    def _cover(self, screen, name):
+        """가구 그림 중 캐릭터와 겹치는 부분만 캐릭터 위에 다시 그림"""
+        fx, fy = self.person.feet()
+        sw, sh = self.img_chara[(self.person.facing, 0)].get_size()
+        area = pygame.Rect(int(fx - sw // 2), int(fy - sh), sw, sh + 4)
+        rect = self.img[name].get_rect(topleft=IMG_POS[name])
+        part = area.clip(rect)
+        if part.width > 0 and part.height > 0:
+            screen.blit(self.img[name], part.topleft, (part.x - rect.x, part.y - rect.y, part.width, part.height))
+
+    def person_under(self):
+        """걸어다닐 때 캐릭터를 그 가구보다 아래(뒤)에 그려야 하는 가구: 샤워부스 안에 있을 때 유리"""
+        ic = self.interactions
+        if ic.action is not None or "glass" not in self.img or "glass" not in DEPTH_RECT:
+            return ()
+        x0, y0, x1, y1 = DEPTH_RECT["glass"]
+        px, py = self.person.pos
+        if x0 - 0.3 <= px <= x1 + 0.3 and y0 - 0.3 <= py <= y1 + 0.3:
+            return ("glass",)
+        return ()
+
+    def _partition_cover(self, screen):
+        """반지하식 그리기: 화장실 칸막이 안쪽에 있는 캐릭터는 칸막이(wall_bj_*)에 가려지게 칸막이를 겹쳐 그림"""
+        if HOUSE["key"] != "banjiha":
+            return
+        spec = self.interactions.spec()
+        px, py = spec["spot"] if spec else self.person.pos
+        if not (px < 2.45 and py < 2.45):
+            return
+        fx, fy = iso(px, py, 0)
+        sw, sh = self.img_chara[(self.person.facing, 0)].get_size()
+        area = pygame.Rect(int(fx - sw // 2), int(fy - sh), sw, sh + 4)
+        for name in IMG_KEY:
+            if not name.startswith("wall_bj") or name not in self.img:
+                continue
+            rect = self.img[name].get_rect(topleft=IMG_POS[name])
+            part = area.clip(rect)
+            if part.width > 0 and part.height > 0:
+                screen.blit(self.img[name], part.topleft, (part.x - rect.x, part.y - rect.y, part.width, part.height))
+
+    def _bed_cover(self, screen):
+        """반지하식 그리기: 침대 바깥쪽(뒤쪽, 화면 왼쪽)을 걷는 캐릭터는 침대에 가려지게 침대를 겹쳐 그림"""
+        if self.interactions.action is not None or "bed" not in self.img or "bed" not in OBST:
+            return
+        bx0, by0, bx1, by1 = OBST["bed"]
+        px, py = self.person.pos
+        if not (px < bx0 + 0.1 and by0 - 0.4 <= py <= by1):
+            return
+        fx, fy = self.person.feet()
+        sw, sh = self.img_chara[(self.person.facing, 0)].get_size()
+        area = pygame.Rect(int(fx - sw // 2), int(fy - sh), sw, sh + 4)
+        bed = self.img["bed"].get_rect(topleft=IMG_POS["bed"])
+        part = area.clip(bed)
+        if part.width > 0 and part.height > 0:
+            screen.blit(self.img["bed"], part.topleft, (part.x - bed.x, part.y - bed.y, part.width, part.height))
+
+    # === 가구 그리기와 캐릭터 앞뒤 순서 끝 ===
 
     def draw_person(self, screen):
         p = self.person
@@ -1132,24 +1254,30 @@ class Room:
             for name in DEPTH_ORDER:
                 self.draw_img(screen, name)
             return
-        action = self.interactions.action
-        furniture = {"sit": "chair", "desk_sit": "desk_chair", "sleep": "bed", "toilet": "toilet"}.get(action)
-        if furniture in DEPTH_ORDER and action in self.action_sprites:
-            for name in DEPTH_ORDER:
-                if name == furniture and action == "sit":
-                    self.draw_person(screen)
-                self.draw_img(screen, name)
-                if name == furniture and action != "sit":
-                    self.draw_person(screen)
-            return
-        px, py = self.person.pos
         names = DEPTH_ORDER + [None]                                    # None = 캐릭터
-        rects = [DEPTH_RECT[n] for n in DEPTH_ORDER] + [(px - 0.15, py - 0.15, px + 0.15, py + 0.15)]
-        for i in rect_order(rects):
+        px, py = self.person.pos
+        me = (px - 0.15, py - 0.15, px + 0.15, py + 0.15)
+        over = self.person_over()
+        spec = self.interactions.spec()
+        if spec:
+            if spec["prect"]:
+                me = spec["prect"]                                      # 모션 중에는 정해 둔 영역으로 앞뒤 정렬
+            over = ("shower_base",) if spec["motion"] == "shower" and "shower_base" in DEPTH_ORDER else ()
+        rects = [DEPTH_RECT[n] for n in DEPTH_ORDER] + [me]
+        order = [i for i in rect_order(rects)]
+        k = order.index(len(rects) - 1)
+        last = max([order.index(DEPTH_ORDER.index(n)) for n in over if n in DEPTH_ORDER] + [-1])
+        if last > k:                                                    # 캐릭터를 그 가구들 바로 뒤로 옮김 (=가구보다 위)
+            order.insert(last, order.pop(k))
+        for i in order:
             if names[i] is None:
                 self.draw_person(screen)
             else:
                 self.draw_img(screen, names[i])
+        if spec:
+            for name in spec["over"]:                                    # 동작 중 유리 등: 캐릭터 위에 겹쳐 그림 (유리보다 아래)
+                if name in self.img:
+                    self._cover(screen, name)
 
     def draw(self, screen):
         screen.blit(self.img_town, (0, 0))                       # 주택가 배경
@@ -1417,71 +1545,35 @@ class InteractionController:
             person.idle(1.0)
         return True
 
-    @staticmethod
-    def sitting_rect(sprite, chair_rect):
-        offset = 3 if "chair" in HOUSE.get("flip", ()) else -3
-        return sprite.get_rect(midbottom=(chair_rect.centerx + offset, chair_rect.bottom - 22 + round(SPR_SCALE)))
+    def spec(self):
+        """지금 하는 가구 동작의 자리 정보 (ACT_SPECS). 동작 중이 아니면 None"""
+        if not self.action:
+            return None
+        return ACT_SPECS.get(HOUSE["key"], {}).get(self.action)
 
     def draw_pose(self, screen):
-        if not self.action:
+        spec = self.spec()
+        if spec is None:
             return False
-
-        person = self.room.person
-        fx, fy = person.feet()
-        sprite = self.room.action_sprites.get(self.action)
-        furniture = {"sit": "chair", "sleep": "bed", "toilet": "toilet"}.get(self.action)
-        flipped = furniture in HOUSE.get("flip", ())
-        if sprite is not None and flipped:
-            sprite = pygame.transform.flip(sprite, True, False)
-        if self.action == "sleep":
-            if sprite is None:
-                source = self.room.img_chara[(person.facing, 0)]
-                sprite = pygame.transform.rotate(source, 90)
-            bed_rect = self.room.img["bed"].get_rect(topleft=IMG_POS["bed"])
-            rect = sprite.get_rect(center=(bed_rect.centerx + (-4 if flipped else 4), bed_rect.centery - 12))
-        else:
-            if sprite is None:
-                if self.action == "open":
-                    return False
-                source = self.room.img_chara[(person.facing, 0)]
-                height = max(1, round(source.get_height() * 0.68))
-                sprite = pygame.transform.smoothscale(source, (source.get_width(), height))
-            elif self.action == "desk_sit":
-                chair_rect = self.room.img["desk_chair"].get_rect(topleft=IMG_POS["desk_chair"])
-                fx = chair_rect.centerx + 3
-                fy = chair_rect.bottom - 10
-            elif self.action in ("sit", "toilet"):
-                furniture = "chair" if self.action == "sit" else "toilet"
-                furniture_rect = self.room.img[furniture].get_rect(topleft=IMG_POS[furniture])
-                fx, fy = furniture_rect.midbottom
-                if self.action == "sit":
-                    screen.blit(sprite, self.sitting_rect(sprite, furniture_rect))
-                    return True
-                fx += 10 if flipped else -10
-                fy -= 2
-            if sprite is not None and self.action == "wash":
-                sink_x, sink_y = IMG_POS["sink"]
-                fx = sink_x + 42
-                fy = sink_y + 53
-            elif self.action == "open":
-                fridge_x, fridge_y = IMG_POS["fridge"]
-                fx = fridge_x + 80
-                fy = fridge_y + 107
-            rect = sprite.get_rect(midbottom=(fx, fy + round(SPR_SCALE)))
-        screen.blit(sprite, rect)
-        if self.action == "wash" and "wash" in self.room.action_sprites:
-            # Splash around the hands, using the rendered sprite as the anchor.
-            for i, offset in enumerate((4, 8, 12)):
-                drop_x = rect.left + round(rect.width * offset / 45)
-                rise = round((self.action_time * 16 + i * 2) % 6)
-                drop_y = rect.top + round(rect.height * (49 - rise) / 85)
-                pygame.draw.line(screen, (130, 205, 245), (drop_x, drop_y), (drop_x, drop_y + 1))
-        elif self.action == "shower":
-            for i in range(4):
-                drop_x = round(fx + math.sin(self.action_time * 5 + i) * (8 + i * 2))
-                drop_y = round(fy - 28 - (self.action_time * 35 + i * 13) % 38)
-                pygame.draw.line(screen, (130, 205, 245), (drop_x, drop_y), (drop_x - 2, drop_y + 5), 2)
+        room = self.room
+        n, sec, ax, ay = MOTIONS[spec["motion"]]
+        spr = room.img_motion[(spec["motion"], int(self.action_time / sec) % n, spec["mirror"])]
+        if spec["mirror"]:
+            ax = spr.get_width() / SPR_SCALE - ax
+        if spec["shadow"]:
+            fx, fy = iso(spec["spot"][0], spec["spot"][1], 0)
+            screen.blit(room.img_shadow, (fx - room.img_shadow.get_width() // 2, fy - room.img_shadow.get_height() // 2))
+        sx, sy = iso(spec["spot"][0], spec["spot"][1], spec["z"])
+        screen.blit(spr, (round(sx - ax * SPR_SCALE), round(sy - ay * SPR_SCALE) + round(SPR_SCALE)))
+        if spec["back"]:                                      # 등받이만 캐릭터 위에 다시 그림 (등받이 앞 / 나머지 의자 뒤)
+            name, side, ratio = spec["back"]
+            im = room.img[name]
+            w, h = im.get_size()
+            cx = round(w * 0.42) if side == "right" else 0
+            cw = w - cx if side == "right" else round(w * 0.58)
+            screen.blit(im, (IMG_POS[name][0] + cx, IMG_POS[name][1]), (cx, 0, cw, round(h * ratio)))
         return True
+
 
     def draw(self, screen):
         if self.marker_pos:
