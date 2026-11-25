@@ -4,6 +4,9 @@ import sys
 import os
 import math
 
+# 이 파일이 import될 때(메인에서 pygame.init() 하기 전이어도) 폰트를 쓸 수 있게 합니다.
+pygame.font.init()
+
 # ==========================================
 # 기본 설정
 # ==========================================
@@ -13,15 +16,25 @@ screen = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# 이미지는 디스플레이가 만들어진 뒤(Game.__init__)에 불러옵니다.
+PLAYER_IMAGE = None
+_sprite_cache = {}
 
-print("현재 파이썬 파일 위치:", BASE_DIR)
-print("이미지 파일 존재 여부:", os.path.exists(
-    os.path.join(BASE_DIR, "wong.png")
-))
-print("현재 폴더 파일 목록:", os.listdir(BASE_DIR))
-PLAYER_IMAGE = pygame.image.load(
-    os.path.join(BASE_DIR, "wong.png")
-).convert_alpha()
+
+def load_assets():
+    """convert_alpha()는 display가 초기화된 뒤에만 쓸 수 있어서 여기서 불러옵니다."""
+    global PLAYER_IMAGE
+    path = os.path.join(BASE_DIR, "wong.png")
+
+    try:
+        PLAYER_IMAGE = pygame.image.load(path).convert_alpha()
+    except (pygame.error, FileNotFoundError):
+        print("wong.png 를 찾지 못해 임시 이미지를 사용합니다:", path)
+        PLAYER_IMAGE = pygame.Surface((18, 34), pygame.SRCALPHA)
+        PLAYER_IMAGE.fill((220, 73, 139))
+
+    _sprite_cache.clear()
+
 
 def korean_font(size, bold=False):
     candidates = [
@@ -64,10 +77,42 @@ PLAYER_MIN = 330
 PLAYER_MAX = 770
 
 INTRO_DURATION = 15.0
-ENDING_DURATION = 5.5
+ENDING_DURATION = 7.2
+FADE_IN_TIME = 0.6
+
+# 탈출에 성공했을 때 받는 코인
+COIN_REWARD_WIN = 500
 
 intro_elapsed = 0.0
 ending_elapsed = 0.0
+fade_in = 0.0
+
+
+# ==========================================
+# 공통 유틸
+# ==========================================
+
+def clamp01(v):
+    return max(0.0, min(1.0, v))
+
+
+def smoothstep(v):
+    v = clamp01(v)
+    return v * v * (3 - 2 * v)
+
+
+def draw_with_alpha(fn, alpha):
+    """fn()이 그리는 내용을 alpha(0~1)만큼 투명하게 화면에 합성합니다."""
+    global screen
+
+    layer = pygame.Surface((W, H), pygame.SRCALPHA)
+    previous = screen
+    screen = layer
+    fn()
+    screen = previous
+
+    layer.set_alpha(int(255 * clamp01(alpha)))
+    screen.blit(layer, (0, 0))
 
 
 # ==========================================
@@ -124,10 +169,15 @@ def draw_pixel_person(x, y, scale=1.0):
     target_w = max(1, int(18 * 3 * scale))
     target_h = max(1, int(34 * 3 * scale))
 
-    sprite = pygame.transform.scale(
-        PLAYER_IMAGE,
-        (target_w, target_h)
-    )
+    key = (target_w, target_h)
+    sprite = _sprite_cache.get(key)
+
+    if sprite is None:
+        if len(_sprite_cache) > 64:
+            _sprite_cache.clear()
+
+        sprite = pygame.transform.scale(PLAYER_IMAGE, key)
+        _sprite_cache[key] = sprite
 
     screen.blit(
         sprite,
@@ -153,6 +203,23 @@ def cinematic_text(message, x, y, alpha=255, size=30):
         screen.blit(outline, rect.move(dx, dy))
 
     screen.blit(surf, rect)
+
+
+def timed_text(t, start, end, message, x, y, size=30,
+               fade=0.35, fade_out=True):
+    """start~end 구간에만 보이고, 부드럽게 나타났다가(필요하면) 사라지는 자막."""
+    if t < start or t > end:
+        return
+
+    a = smoothstep((t - start) / fade)
+
+    if fade_out:
+        a = min(a, smoothstep((end - t) / fade))
+
+    alpha = int(255 * a)
+
+    if alpha > 0:
+        cinematic_text(message, x, y, alpha, size)
 
 
 # ==========================================
@@ -241,10 +308,9 @@ def cinematic_office(t):
     pygame.draw.circle(glow, (255, 194, 120, 25), (170, 320), 160)
     screen.blit(glow, (0, 0))
 
-    if t < 2.5:
-        cinematic_text("오늘 업무도 드디어 끝나가네...", 550, 390, size=32)
-    else:
-        cinematic_text("슬슬 퇴근 준비를 해볼까?", 550, 390, size=33)
+    timed_text(t, 0.3, 2.5, "오늘 업무도 드디어 끝나가네...", 550, 390, size=32)
+    timed_text(t, 2.7, 99, "슬슬 퇴근 준비를 해볼까?", 550, 390,
+               size=33, fade_out=False)
 
 
 # ==========================================
@@ -287,8 +353,8 @@ def cinematic_clock(t):
             line_width
         )
 
-    # 18:58에서 18:59로 넘어가는 진행도
-    progress = max(0, min(1, t / 1.8))
+    # 18:58에서 18:59로 넘어가는 진행도 (부드럽게 가속/감속)
+    progress = smoothstep(t / 1.8)
 
     # 분침: 58분에서 59분까지 이동
     minute = 58 + progress
@@ -341,14 +407,14 @@ def cinematic_clock(t):
     )
 
     # 대사
-    if t < 1.8:
-        cinematic_text("어...? 잠깐만...", 550, 85, size=34)
+    timed_text(t, 0.1, 1.8, "어...? 잠깐만...", 550, 85, size=34)
+    timed_text(t, 1.8, 3.0, "어? 벌써 퇴근 시간이잖아!", 550, 85, size=33)
+    timed_text(t, 3.0, 99, "빨리 가야겠다!!", 550, 85,
+               size=38, fade_out=False)
 
-    elif t < 3:
-        cinematic_text("어? 벌써 퇴근 시간이잖아!", 550, 85, size=33)
-
-    else:
-        cinematic_text("빨리 가야겠다!!", 550, 85, size=38)
+    if t >= 3.0:
+        grow = smoothstep((t - 3.0) / 0.4)
+        pulse = 5 + 2 * math.sin(t * 8)
 
         for i in range(8):
             angle = math.radians(i * 45)
@@ -359,15 +425,15 @@ def cinematic_clock(t):
                 screen,
                 (255, 210, 130),
                 (int(x), int(y)),
-                6
+                max(1, int(pulse * grow))
             )
 
 
 # ==========================================
-# 오프닝 3 - 학교 정문
+# 학교 정문 배경 (오프닝 3 / 엔딩 공용)
 # ==========================================
 
-def cinematic_gate(t):
+def draw_gate_background():
     screen.fill((35, 34, 60))
 
     pygame.draw.rect(screen, (49, 52, 88), (0, 0, W, 440))
@@ -411,59 +477,83 @@ def cinematic_gate(t):
         6
     )
 
+
+# ==========================================
+# 오프닝 3 - 학교 정문
+# ==========================================
+
+def cinematic_gate(t):
+    draw_gate_background()
+
     draw_pixel_person(550, 615, 2.0)
 
-    if t < 2.5:
-        cinematic_text("드디어 퇴근이다!", 550, 115, size=40)
-    else:
-        cinematic_text("자, 이제 탈출해 볼까?", 550, 115, size=37)
+    timed_text(t, 0.4, 2.9, "드디어 퇴근이다!", 550, 115, size=40)
+    timed_text(t, 2.9, 99, "자, 이제 탈출해 볼까?", 550, 115,
+               size=37, fade_out=False)
 
 
 # ==========================================
 # 오프닝 전체 재생
 # ==========================================
 
-def draw_intro(elapsed):
+INTRO_SCENES = [cinematic_office, cinematic_clock, cinematic_gate]
+
+# 각 장면이 시작되는 시간. 다음 장면은 INTRO_XFADE 동안 이전 장면 위로 서서히 겹쳐집니다.
+INTRO_STARTS = [0.0, 4.4, 8.9]
+INTRO_XFADE = 0.7
+
+
+def render_scene(index, local_t):
+    """장면 하나를 그려서 (천천히 확대되는) Surface로 돌려줍니다."""
     global screen
 
-    scene_surface = pygame.Surface((W, H))
+    surf = pygame.Surface((W, H))
 
-    original_screen = screen
-    screen = scene_surface
+    previous = screen
+    screen = surf
+    INTRO_SCENES[index](local_t)
+    screen = previous
 
-    if elapsed < 5:
-        cinematic_office(elapsed)
-
-    elif elapsed < 9.5:
-        cinematic_clock(elapsed - 5)
-
-    else:
-        cinematic_gate(elapsed - 9.5)
-
-    screen = original_screen
-
-    zoom = 1.0 + 0.035 * math.sin(elapsed * 0.7)
-
-    if elapsed < 5:
-        zoom += elapsed * 0.004
-    elif elapsed < 9.5:
-        zoom += (elapsed - 5) * 0.005
-    else:
-        zoom += (elapsed - 9.5) * 0.003
+    # 장면 시작부터 끝까지 끊김 없이 이어지는 느린 줌인
+    zoom = 1.0 + 0.012 * local_t
 
     new_w = int(W * zoom)
     new_h = int(H * zoom)
 
-    scaled = pygame.transform.smoothscale(
-        scene_surface,
-        (new_w, new_h)
-    )
+    if new_w <= W and new_h <= H:
+        return surf
 
-    screen.fill((0, 0, 0))
-    screen.blit(
-        scaled,
-        ((W - new_w) // 2, (H - new_h) // 2)
-    )
+    scaled = pygame.transform.smoothscale(surf, (new_w, new_h))
+
+    out = pygame.Surface((W, H))
+    out.blit(scaled, ((W - new_w) // 2, (H - new_h) // 2))
+    return out
+
+
+def draw_intro(elapsed):
+    index = 0
+
+    for i, start in enumerate(INTRO_STARTS):
+        if elapsed >= start:
+            index = i
+
+    frame = render_scene(index, elapsed - INTRO_STARTS[index])
+
+    # 장면 전환: 이전 장면과 크로스페이드
+    if index > 0:
+        since = elapsed - INTRO_STARTS[index]
+
+        if since < INTRO_XFADE:
+            previous_frame = render_scene(
+                index - 1,
+                elapsed - INTRO_STARTS[index - 1]
+            )
+
+            frame.set_alpha(int(255 * smoothstep(since / INTRO_XFADE)))
+            previous_frame.blit(frame, (0, 0))
+            frame = previous_frame
+
+    screen.blit(frame, (0, 0))
 
     pygame.draw.rect(screen, (0, 0, 0), (0, 0, W, 55))
     pygame.draw.rect(screen, (0, 0, 0), (0, H - 55, W, 55))
@@ -471,11 +561,11 @@ def draw_intro(elapsed):
     fade_alpha = 0
 
     if elapsed < 1:
-        fade_alpha = int(255 * (1 - elapsed))
+        fade_alpha = int(255 * (1 - smoothstep(elapsed)))
 
     elif elapsed > INTRO_DURATION - 0.8:
         fade_alpha = int(
-            255 * ((elapsed - (INTRO_DURATION - 0.8)) / 0.8)
+            255 * smoothstep((elapsed - (INTRO_DURATION - 0.8)) / 0.8)
         )
 
     fade_alpha = max(0, min(255, fade_alpha))
@@ -600,87 +690,73 @@ def draw_departure_car(x, y, scale):
 
 
 def draw_ending(elapsed):
-    screen.fill((35, 34, 60))
+    draw_gate_background()
 
-    pygame.draw.rect(screen, (49, 52, 88), (0, 0, W, 440))
-    pygame.draw.circle(screen, (211, 125, 135), (550, 375), 160)
+    CAR_START = 1.4      # 사람 -> 자동차로 바뀌기 시작
+    SWAP_TIME = 0.6      # 바뀌는 데 걸리는 시간
+    DRIVE_START = 1.8    # 출발
+    DRIVE_TIME = 4.2     # 달려서 멀어지는 시간
 
-    pygame.draw.rect(screen, (45, 43, 56), (0, 440, W, 280))
+    # 사람이 서서히 사라짐
+    if elapsed < CAR_START + SWAP_TIME:
+        person_alpha = 1 - smoothstep((elapsed - CAR_START) / SWAP_TIME)
 
-    pygame.draw.rect(screen, (90, 82, 105), (55, 180, 260, 300))
-    pygame.draw.rect(screen, (90, 82, 105), (785, 180, 260, 300))
-
-    for x in (90, 160, 230, 820, 890, 960):
-        pygame.draw.rect(screen, (255, 218, 163), (x, 240, 35, 45))
-        pygame.draw.rect(screen, (255, 218, 163), (x, 330, 35, 45))
-
-    pygame.draw.rect(screen, (185, 166, 165), (310, 250, 55, 270))
-    pygame.draw.rect(screen, (185, 166, 165), (735, 250, 55, 270))
-    pygame.draw.rect(screen, (180, 155, 166), (365, 260, 370, 30))
-
-    pygame.draw.rect(screen, (245, 229, 215), (395, 200, 310, 65))
-    pygame.draw.rect(screen, (110, 75, 95), (395, 200, 310, 65), 4)
-
-    text(
-        "KANGNAM UNIVERSITY",
-        korean_font(20, True),
-        (85, 65, 85),
-        550, 233, True
-    )
-
-    pygame.draw.polygon(
-        screen,
-        (85, 78, 94),
-        [(430, 520), (670, 520), (900, 720), (200, 720)]
-    )
-
-    pygame.draw.line(
-        screen,
-        (255, 218, 160),
-        (550, 530),
-        (550, 720),
-        6
-    )
-
-    if elapsed < 1.0:
-        draw_pixel_person(550, 615, 2.0)
-        cinematic_text("드디어 탈출 성공이다!", 550, 115, size=40)
-
-    else:
-        drive_time = elapsed - 1.0
-        progress = min(1.0, drive_time / 4.0)
-
-        car_x = 550
-        car_y = 600 - progress * 240
-        car_scale = 1.0 - progress * 0.72
-
-        draw_departure_car(car_x, car_y, car_scale)
-
-        if drive_time < 1.7:
-            cinematic_text("아리가또고자이마스!!", 550, 115, size=42)
-
-        elif drive_time < 2.8:
-            cinematic_text("최웅 교수님의 퇴근...", 550, 115, size=38)
-
+        if person_alpha >= 0.99:
+            draw_pixel_person(550, 615, 2.0)
         else:
-            cinematic_text("THE END", 550, 115, size=55)
+            draw_with_alpha(
+                lambda: draw_pixel_person(550, 615, 2.0),
+                person_alpha
+            )
 
-        if progress < 0.9:
+    # 자동차가 서서히 나타나며 출발
+    if elapsed >= CAR_START:
+        car_alpha = smoothstep((elapsed - CAR_START) / SWAP_TIME)
+
+        drive = clamp01((elapsed - DRIVE_START) / DRIVE_TIME)
+        e = smoothstep(drive)
+
+        car_y = 600 - e * 240
+        car_scale = 1.0 - e * 0.72
+
+        # 먼지: 자동차가 지나온 자리에 남았다가 작아짐
+        if 0 < drive < 0.95:
             for i in range(6):
-                dust_x = 520 + i * 15
-                dust_y = int(car_y + 45 * car_scale)
+                pe = max(0.0, e - 0.035 * (i + 1))
+                ps = 1.0 - pe * 0.72
+
+                dust_x = 550 + (i - 2.5) * 14 * ps
+                dust_y = 600 - pe * 240 + 45 * ps
+                radius = max(2, int((1 - e) * (7 + i)))
+                shade = 190 - i * 6
 
                 pygame.draw.circle(
                     screen,
-                    (190, 180, 190),
-                    (dust_x, dust_y),
-                    max(2, int((1 - progress) * 8))
+                    (shade, shade - 8, shade),
+                    (int(dust_x), int(dust_y)),
+                    radius
                 )
 
-    if elapsed > ENDING_DURATION - 0.6:
+        if car_alpha >= 0.99:
+            draw_departure_car(550, car_y, car_scale)
+        else:
+            draw_with_alpha(
+                lambda: draw_departure_car(550, car_y, car_scale),
+                car_alpha
+            )
+
+    # 자막
+    timed_text(elapsed, 0.2, 1.5, "드디어 탈출 성공이다!", 550, 115, size=40)
+    timed_text(elapsed, 1.9, 3.5, "아리가또고자이마스!!", 550, 115, size=42)
+    timed_text(elapsed, 3.7, 5.2, "최웅 교수님의 퇴근...", 550, 115, size=38)
+    timed_text(elapsed, 5.4, 99, "THE END", 550, 115,
+               size=55, fade_out=False)
+
+    # 마지막 페이드 아웃
+    if elapsed > ENDING_DURATION - 0.8:
         alpha = int(
-            255 * (
-                (elapsed - (ENDING_DURATION - 0.6)) / 0.6
+            255 * smoothstep(
+                (elapsed - (ENDING_DURATION - 0.8)) / 0.8
             )
         )
 
@@ -716,17 +792,19 @@ def lane_x(lane, depth):
 def draw_tree(x, y, size):
     s = max(4, int(size))
 
+    # 줄기
     pygame.draw.rect(
         screen,
         (135, 91, 91),
         (
-            int(x - s * .1),
+            int(x - s * .12),
             int(y - s * .2),
-            max(2, int(s * .2)),
-            max(2, int(s * .8))
+            max(3, int(s * .24)),
+            max(3, int(s * .85))
         )
     )
 
+    # 잎 (아래층 / 위층)
     pygame.draw.rect(
         screen,
         (255, 157, 194),
@@ -735,7 +813,8 @@ def draw_tree(x, y, size):
             int(y - s * 1.1),
             s,
             max(3, int(s * .65))
-        )
+        ),
+        border_radius=max(1, int(s * .12))
     )
 
     pygame.draw.rect(
@@ -743,10 +822,11 @@ def draw_tree(x, y, size):
         (255, 197, 218),
         (
             int(x - s * .32),
-            int(y - s * 1.28),
+            int(y - s * 1.35),
             max(3, int(s * .65)),
-            max(3, int(s * .35))
-        )
+            max(3, int(s * .4))
+        ),
+        border_radius=max(1, int(s * .1))
     )
 
 
@@ -798,6 +878,65 @@ def draw_bench(x, y, size):
     )
 
 
+def draw_lamp(x, y, size):
+    s = max(6, int(size))
+
+    pole_w = max(3, int(s * .12))
+    pole_h = int(s * 1.9)
+
+    # 받침
+    pygame.draw.rect(
+        screen,
+        (105, 91, 111),
+        (
+            int(x - s * .14),
+            int(y - s * .1),
+            max(5, int(s * .28)),
+            max(3, int(s * .12))
+        )
+    )
+
+    # 기둥
+    pygame.draw.rect(
+        screen,
+        (105, 91, 111),
+        (int(x - pole_w / 2), int(y - pole_h), pole_w, pole_h)
+    )
+
+    # 불빛 번짐
+    glow_r = max(6, int(s * .6))
+    glow = pygame.Surface((glow_r * 2, glow_r * 2), pygame.SRCALPHA)
+    pygame.draw.circle(glow, (255, 226, 153, 70), (glow_r, glow_r), glow_r)
+    screen.blit(
+        glow,
+        (int(x - glow_r), int(y - pole_h - s * .02 - glow_r))
+    )
+
+    # 램프
+    pygame.draw.rect(
+        screen,
+        (255, 226, 153),
+        (
+            int(x - s * .28),
+            int(y - pole_h - s * .14),
+            max(6, int(s * .56)),
+            max(4, int(s * .26))
+        ),
+        border_radius=max(1, int(s * .06))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (105, 91, 111),
+        (
+            int(x - s * .34),
+            int(y - pole_h - s * .2),
+            max(7, int(s * .68)),
+            max(2, int(s * .08))
+        )
+    )
+
+
 def draw_buildings():
     pygame.draw.rect(screen, (238, 181, 207), (80, 85, 235, 100))
     pygame.draw.rect(screen, (255, 216, 231), (785, 65, 235, 120))
@@ -829,6 +968,13 @@ def draw_buildings():
         (180, 91, 126),
         550, 143, True
     )
+
+
+ROAD_DEPTH_PX = ROAD_BOTTOM - HORIZON
+
+# 길가 장식(나무/벤치/가로등) 설정
+DECOR_COUNT = 6
+DECOR_CYCLE = 600
 
 
 def draw_background(dt):
@@ -883,7 +1029,10 @@ def draw_background(dt):
         [(rt, HORIZON), (rt + 5, HORIZON), (rb + 15, H), (rb, H)]
     )
 
-    road_scroll += game_speed * 280 * dt
+    # 장애물이 다가오는 속도와 같은 속도로 도로/장식을 스크롤
+    scroll_step = game_speed * ROAD_DEPTH_PX * dt
+    road_scroll += scroll_step
+    decor_scroll += scroll_step
 
     for i in range(10):
         y = HORIZON + ((i * 75 + road_scroll) % 545)
@@ -904,74 +1053,89 @@ def draw_background(dt):
             )
         )
 
-    decor_scroll += game_speed * 200 * dt
+    # 길가 장식: 멀리 있는 것부터 가까운 것 순서로 그립니다.
+    spacing = DECOR_CYCLE / DECOR_COUNT
+    items = []
 
-    for i in range(8):
-        y = HORIZON + ((i * 90 + decor_scroll) % 550)
+    for i in range(DECOR_COUNT):
+        y = HORIZON + ((i * spacing + decor_scroll) % DECOR_CYCLE)
+        items.append((y, i))
 
+    items.sort()
+
+    for y, i in items:
         p = max(
             0,
             min(1, (y - HORIZON) / (ROAD_BOTTOM - HORIZON))
         )
 
-        size = int(6 + p * 26)
+        # 예전보다 훨씬 크게 (가까울수록 최대 약 80px)
+        size = 14 + p * 66
 
         le, re = road_edges(y)
+        kind = i % 3
 
-        for xx in (le - size * 2, re + size * 2):
-            if i % 3 == 0:
-                draw_tree(xx, y, size)
+        for side, edge in ((-1, le), (1, re)):
+            if kind == 0:
+                draw_tree(edge + side * size * 1.15, y, size)
 
-            elif i % 3 == 1:
-                draw_bench(xx, y, size)
+            elif kind == 1:
+                draw_bench(edge + side * size * 1.05, y, size)
 
             else:
-                pygame.draw.rect(
-                    screen,
-                    (105, 91, 111),
-                    (int(xx - 2), int(y - size), 4, size)
-                )
-
-                pygame.draw.rect(
-                    screen,
-                    (255, 226, 153),
-                    (
-                        int(xx - size * .2),
-                        int(y - size * 1.1),
-                        max(4, int(size * .4)),
-                        max(3, int(size * .2))
-                    )
-                )
+                draw_lamp(edge + side * size * 0.7, y, size * 0.9)
 
 
 # ==========================================
 # 장애물
 # ==========================================
 
-def draw_obstacle(ob):
+OB_SIZES = {
+    "book": (48, 38),
+    "desk": (62, 48),
+    "cone": (38, 48)
+}
+
+OB_COLORS = {
+    "book": (95, 116, 174),
+    "desk": (145, 105, 135),
+    "cone": (242, 139, 112)
+}
+
+
+def obstacle_geometry(ob):
+    """장애물의 화면상 중심(x, y)과 크기(w, h). 그리기/충돌 판정이 똑같이 사용합니다."""
     depth = ob["depth"]
 
     y = HORIZON + depth * (ROAD_BOTTOM - HORIZON)
     x = lane_x(ob["lane"], depth)
 
     scale = .18 + depth * 1.05
-
-    sizes = {
-        "book": (48, 38),
-        "desk": (62, 48),
-        "cone": (38, 48)
-    }
-
-    colors = {
-        "book": (95, 116, 174),
-        "desk": (145, 105, 135),
-        "cone": (242, 139, 112)
-    }
-
-    ww, hh = sizes[ob["type"]]
+    ww, hh = OB_SIZES[ob["type"]]
 
     w = max(8, int(ww * scale))
     h = max(8, int(hh * scale))
+
+    return x, y, w, h
+
+
+def obstacle_hitbox(ob):
+    x, y, w, h = obstacle_geometry(ob)
+
+    rect = pygame.Rect(int(x - w / 2), int(y - h / 2), w, h)
+
+    # 살짝 관대하게 (눈에 보이는 크기보다 20% 작게)
+    return rect.inflate(-int(w * .2), -int(h * .2))
+
+
+def player_hitbox():
+    # 캐릭터 발 근처(스프라이트 아래쪽)가 실제로 부딪히는 영역
+    return pygame.Rect(int(player_x - 23), PLAYER_Y - 40, 46, 50)
+
+
+def draw_obstacle(ob):
+    x, y, w, h = obstacle_geometry(ob)
+    scale = .18 + ob["depth"] * 1.05
 
     pygame.draw.ellipse(
         screen,
@@ -986,7 +1150,7 @@ def draw_obstacle(ob):
 
     pygame.draw.rect(
         screen,
-        colors[ob["type"]],
+        OB_COLORS[ob["type"]],
         (int(x - w / 2), int(y - h / 2), w, h),
         border_radius=max(2, int(4 * scale))
     )
@@ -1001,6 +1165,28 @@ def draw_obstacle(ob):
             max(2, h // 5)
         )
     )
+
+
+def draw_actors():
+    """캐릭터보다 뒤(위)에 있는 장애물 -> 캐릭터 -> 앞(아래)에 있는 장애물 순서로 그립니다."""
+    behind = []
+    front = []
+
+    for ob in obstacles:
+        y = HORIZON + ob["depth"] * (ROAD_BOTTOM - HORIZON)
+
+        if y > PLAYER_Y:
+            front.append(ob)
+        else:
+            behind.append(ob)
+
+    for ob in behind:
+        draw_obstacle(ob)
+
+    draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
+
+    for ob in front:
+        draw_obstacle(ob)
 
 
 def decorations():
@@ -1018,6 +1204,22 @@ def decorations():
 # ==========================================
 # 시작 화면
 # ==========================================
+
+def draw_coin_badge(cx, cy, label):
+    """코인 아이콘 + 문구가 들어간 둥근 안내 배지"""
+    label_w = SMALL.size(label)[0]
+    box = pygame.Rect(0, 0, label_w + 64, 32)
+    box.center = (cx, cy)
+
+    pygame.draw.rect(screen, (255, 244, 205), box, border_radius=16)
+    pygame.draw.rect(screen, (240, 190, 70), box, 2, border_radius=16)
+
+    coin_x = box.x + 22
+    pygame.draw.circle(screen, (255, 205, 70), (coin_x, cy), 10)
+    pygame.draw.circle(screen, (214, 160, 30), (coin_x, cy), 10, 2)
+
+    text(label, SMALL, (170, 110, 10), box.x + 40, cy - SMALL.get_height() // 2)
+
 
 def draw_start():
     screen.fill(PALE)
@@ -1039,6 +1241,8 @@ def draw_start():
         INK,
         550, 215, True
     )
+
+    draw_coin_badge(550, 243, f"탈출 성공 시 {COIN_REWARD_WIN} 코인 획득!")
 
     panel(
         pygame.Rect(365, 260, 370, 210),
@@ -1114,7 +1318,7 @@ def draw_loading(progress):
 # 게임 종료 화면
 # ==========================================
 
-def draw_end(won, distance):
+def draw_end(won, distance, reward=0):
     screen.fill(PALE)
     decorations()
 
@@ -1143,6 +1347,15 @@ def draw_end(won, distance):
         2
     )
 
+    if reward > 0:
+        label = f"+{reward} 코인 획득!"
+        label_w = SMALL.size(label)[0]
+        coin_x = 550 - label_w // 2 - 16
+
+        pygame.draw.circle(screen, (255, 205, 70), (coin_x, 304), 10)
+        pygame.draw.circle(screen, (214, 160, 30), (coin_x, 304), 10, 2)
+        text(label, SMALL, (214, 150, 20), 550 + 12, 304, True)
+
     text("최종 기록", SMALL, PURPLE, 550, 355, True)
     text(f"{int(distance)}m", BIG, DARK_PINK, 550, 400, True)
 
@@ -1158,7 +1371,7 @@ def reset():
     global player_x, health, distance, obstacles
     global spawn_timer, game_speed
     global game_state, speech, speech_timer
-    global road_scroll, decor_scroll
+    global road_scroll, decor_scroll, fade_in
 
     player_x = 550.0
     health = 5
@@ -1173,6 +1386,8 @@ def reset():
 
     road_scroll = 0.0
     decor_scroll = 0.0
+
+    fade_in = FADE_IN_TIME
 
     game_state = "playing"
 
@@ -1204,18 +1419,26 @@ won = False
 # ==========================================
 
 class Game:
-    def __init__(self, game_screen):
-        global screen, intro_elapsed, ending_elapsed
+    def __init__(self, game_screen, on_reward=None):
+        global screen, intro_elapsed, ending_elapsed, fade_in
         global player_x, health, distance, obstacles, spawn_timer, game_speed
         global road_scroll, decor_scroll, speech, speech_timer
         global game_state, loading_progress, loading_time, won
 
         screen = game_screen
+        load_assets()
+
         self.running = True
         self.return_to_room = False
 
+        # 코인: 메인 프로그램에서 읽어 가거나(on_reward 콜백) 직접 확인할 수 있습니다.
+        self.on_reward = on_reward
+        self.coins_earned = 0   # 이번에 Game이 켜져 있는 동안 얻은 총 코인
+        self.last_reward = 0    # 가장 최근 판에서 받은 코인
+
         intro_elapsed = 0.0
         ending_elapsed = 0.0
+        fade_in = 0.0
         player_x = 550.0
         health = 5
         distance = 0.0
@@ -1267,8 +1490,16 @@ class Game:
 
         return True
 
+    def give_reward(self, amount):
+        """탈출 성공 보상을 한 번 지급합니다."""
+        self.last_reward = amount
+        self.coins_earned += amount
+
+        if self.on_reward is not None:
+            self.on_reward(amount)
+
     def update(self, dt):
-        global intro_elapsed, ending_elapsed, game_state
+        global intro_elapsed, ending_elapsed, game_state, fade_in
         global loading_progress, loading_time, player_x, health, distance
         global obstacles, spawn_timer, game_speed, speech, speech_timer
         global won
@@ -1312,26 +1543,24 @@ class Game:
                 spawn_timer = 0
 
             game_speed = .42 + distance / 1800
-            player_rect = pygame.Rect(int(player_x - 28), PLAYER_Y - 35, 56, 85)
+
+            # 이동 + 충돌 판정 (화면에 그려지는 위치와 똑같은 좌표로 판정)
+            hitbox = player_hitbox()
+
             for ob in obstacles[:]:
                 ob["depth"] += game_speed * dt
-                d = ob["depth"]
-                y = HORIZON + d * (ROAD_BOTTOM - HORIZON)
-                x = lane_x(ob["lane"], d)
-                ww, hh = {"book": (48, 38), "desk": (62, 48), "cone": (38, 48)}[ob["type"]]
-                scale = .18 + d * 1.05
-                obstacle_rect = pygame.Rect(
-                    int(x - ww * scale / 2), int(y - hh * scale / 2),
-                    max(5, int(ww * scale)), max(5, int(hh * scale))
-                )
-                if not ob["hit"] and .83 <= d <= 1.0 and player_rect.colliderect(obstacle_rect):
+
+                if ob["depth"] > 1.15:
+                    obstacles.remove(ob)
+                    continue
+
+                if not ob["hit"] and hitbox.colliderect(obstacle_hitbox(ob)):
                     health -= 1
                     ob["hit"] = True
                     speech = "곤니찌와"
                     speech_timer = 1.0
-                draw_obstacle(ob)
-                if d > 1.15:
-                    obstacles.remove(ob)
+
+            draw_actors()
 
             if 500 <= distance < 510 and speech_timer <= 0:
                 speech = "아리가또!"
@@ -1343,7 +1572,6 @@ class Game:
                 text(speech, SMALL, INK, bubble.centerx, bubble.centery, True)
                 speech_timer -= dt
 
-            draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
             panel(pygame.Rect(20, 12, 1060, 90), WHITE, (255, 194, 216), 18, 2)
             text(f"DISTANCE  {int(distance)}m", SMALL, PURPLE, 45, 25)
             pygame.draw.rect(screen, (255, 225, 237), (45, 65, 400, 15), border_radius=7)
@@ -1357,6 +1585,7 @@ class Game:
                 game_state = "gameover"
             elif distance >= 1000:
                 won = True
+                self.give_reward(COIN_REWARD_WIN)
                 ending_elapsed = 0.0
                 game_state = "ending"
 
@@ -1364,19 +1593,27 @@ class Game:
             ending_elapsed += dt
             draw_ending(ending_elapsed)
             if ending_elapsed >= ENDING_DURATION:
+                fade_in = FADE_IN_TIME
                 game_state = "gameover"
 
         elif game_state == "paused":
             draw_background(0)
-            for ob in obstacles:
-                draw_obstacle(ob)
-            draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
+            draw_actors()
             panel(pygame.Rect(300, 250, 500, 220))
             text("일시정지", TITLE, DARK_PINK, 550, 330, True)
             text("ESC 키를 누르면 계속합니다", SMALL, INK, 550, 405, True)
 
         elif game_state == "gameover":
-            draw_end(won, distance)
+            draw_end(won, distance, self.last_reward if won else 0)
+
+        # 게임 시작 / 결과 화면이 검은 화면에서 부드럽게 밝아지도록
+        if fade_in > 0:
+            fade_in = max(0.0, fade_in - dt)
+
+            overlay = pygame.Surface((W, H))
+            overlay.fill((0, 0, 0))
+            overlay.set_alpha(int(255 * smoothstep(fade_in / FADE_IN_TIME)))
+            screen.blit(overlay, (0, 0))
 
     def draw(self):
         # 기존 게임 함수들이 update() 안에서 화면을 그리므로 별도 렌더링은 필요하지 않습니다.
