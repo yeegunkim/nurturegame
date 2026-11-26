@@ -8,7 +8,7 @@
 - 규칙:   카드를 눌러 같은 그림 두 장을 찾으면 점수 + 콤보.  모두 맞추면 다음 스테이지.
 - 난이도: 스테이지가 올라갈수록 카드가 늘어남 (2x2 → 2x3 → 3x4 → 4x4 → 4x5 → 5x6 → 6x6).
           6x6 에 도달한 뒤에는 스테이지마다 제한시간이 줄어듦.
-- 종료:   시간이 다 되거나 ESC 를 누르면 게임 종료 → 점수에 비례해 코인 지급 (coins.json 에 누적 저장)
+- 종료:   시간이 다 되거나 ESC 를 누르면 게임 종료 → 점수에 비례해 상금 지급 (professor_save.json 의 "돈"에 누적, "보상배율" 적용)
 - 오프닝: 게임 시작 전 오프닝 영상이 나오고, 오른쪽 위 [건너뛰기] 버튼(또는 ESC/Space/Enter)으로 언제든 넘길 수 있음.
           기본은 img 폴더 이미지로 만든 애니메이션. video/intro.mp4 를 넣고 opencv-python 이 설치되어 있으면 그 영상을 재생.
 - 이미지: 모든 그림은 img 폴더의 PNG 를 pygame.image.load("img/...") 로 불러옴 (아래 이미지 섹션 참고).
@@ -43,9 +43,9 @@ COMBO_SCORE = 20                    # 연속으로 맞출 때마다 추가되는
 COMBO_MAX = 5                       # 콤보 보너스는 최대 +100 (20 x 5) 까지만
 TIME_BONUS = 5                      # 스테이지 클리어 시 남은 시간 1초당 점수
 STAGE_BONUS = 50                    # 스테이지 클리어 보너스 (스테이지 x 50)
-COIN_DIV = 10                       # 코인 = 점수 // 10
+# 기본 상금 = 점수 (1점 = 1원).  실제 상금 = 점수 x 보상배율
 
-SAVE_FILE = "coins.json"
+SAVE_FILE = os.path.join("..", "..", "career", "professor_save.json")   # src/career/professor_save.json (메인 게임과 공유, 미니게임 폴더에는 따로 만들지 않음)
 VIDEO_FILE = "video/intro.mp4"      # 이 파일이 있고 opencv-python 이 있으면 오프닝으로 재생
 
 BG = (28, 34, 50)
@@ -63,12 +63,12 @@ KOREAN_FONTS = ["malgungothic", "applegothic", "applesdgothicneo", "nanumgothic"
 KO = {
     "title": "연구실 카드 맞추기", "start": "클릭 또는 Enter 로 시작",
     "rule": "같은 그림 두 장을 찾아보세요!", "stage": "스테이지", "score": "점수", "time": "시간",
-    "combo": "콤보", "coins": "코인", "clear": "스테이지 클리어!", "bonus": "시간 보너스",
+    "combo": "콤보", "coins": "보유", "clear": "스테이지 클리어!", "bonus": "시간 보너스",
     "stagebonus": "클리어 보너스", "next": "클릭하면 다음 스테이지", "over": "게임 종료",
-    "reached": "도달한 스테이지", "earned": "획득 코인", "total": "보유 코인",
+    "reached": "도달한 스테이지", "earned": "획득 상금", "total": "보유 금액", "mult": "보상배율",
     "retry": "클릭 또는 R: 다시 하기   /   ESC: 종료", "hint": "ESC: 게임 끝내기",
     "memo": "카드를 기억하세요!", "timeup": "시간 종료!", "ended": "게임을 끝냈어요",
-    "skip": "건너뛰기", "replay": "I: 오프닝 다시 보기", "please": "부탁해요!",
+    "skip": "건너뛰기", "please": "부탁해요!",
     "sub": ["늦은 저녁, 연구실. 교수님이 퇴근 전 마지막 작업을 하고 계세요.",
             "앗! 교수님이 실수로 서류 더미를 쏟아버렸어요!",
             "책, 연구 노트, 노트북, 계산기, 서류 가방, 화분... 전부 뒤죽박죽!",
@@ -78,12 +78,12 @@ KO = {
 EN = {
     "title": "Lab Card Match", "start": "Click or press Enter to start",
     "rule": "Find two cards with the same picture!", "stage": "Stage", "score": "Score", "time": "Time",
-    "combo": "Combo", "coins": "Coins", "clear": "Stage Clear!", "bonus": "Time bonus",
+    "combo": "Combo", "coins": "Money", "clear": "Stage Clear!", "bonus": "Time bonus",
     "stagebonus": "Clear bonus", "next": "Click for next stage", "over": "Game Over",
-    "reached": "Stage reached", "earned": "Coins earned", "total": "Total coins",
+    "reached": "Stage reached", "earned": "Prize", "total": "Money", "mult": "Multiplier",
     "retry": "Click or R: retry   /   ESC: quit", "hint": "ESC: end game",
     "memo": "Memorize the cards!", "timeup": "Time's up!", "ended": "You ended the game",
-    "skip": "Skip", "replay": "I: replay intro", "please": "Please help!",
+    "skip": "Skip", "please": "Please help!",
     "sub": ["Late evening in the lab. The professor is finishing up before heading home.",
             "Oops! The professor accidentally knocked over the stack of documents!",
             "Books, lab notes, laptop, calculator, briefcase, a plant... a total mess!",
@@ -128,22 +128,55 @@ def save_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), SAVE_FILE)
 
 
-def load_coins():
+def read_save():
     try:
         with open(save_path(), encoding="utf-8") as f:
-            return int(json.load(f).get("coins", 0))
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def load_coins():
+    """보유 금액 ("돈")"""
+    try:
+        return int(read_save().get("돈", 0))
     except Exception:
         return 0
 
 
-def add_coins(n):
-    total = load_coins() + n
+def load_multiplier():
+    """상금 배율 ("보상배율"). 없거나 잘못된 값이면 1"""
     try:
+        m = float(read_save().get("보상배율", 1))
+        return m if m > 0 else 1.0
+    except Exception:
+        return 1.0
+
+
+def add_coins(base):
+    """기본 상금(점수) x 보상배율 을 "돈"에 더하고 "누적상금", "미니게임횟수"도 갱신.
+    다른 항목(직책, 멘탈, 기록 등)은 그대로 둠.  (실제 지급액, 새 보유 금액) 반환"""
+    data = read_save()
+    if not os.path.exists(save_path()):                 # 저장 파일이 없으면 새로 만들지 않음
+        print("[저장 파일 없음]", save_path(), file=sys.stderr)
+        return 0, 0
+    prize = int(round(base * load_multiplier()))
+    try:
+        total = int(data.get("돈", 0)) + prize
+        data["돈"] = total
+        data["누적상금"] = int(data.get("누적상금", 0)) + prize
+        data["미니게임횟수"] = int(data.get("미니게임횟수", 0)) + 1
         with open(save_path(), "w", encoding="utf-8") as f:
-            json.dump({"coins": total}, f)
+            json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as exc:
-        print("[코인 저장 실패]", exc, file=sys.stderr)
-    return total
+        print("[저장 실패]", exc, file=sys.stderr)
+        total = load_coins()
+    return prize, total
+
+
+def won(n):
+    return "{:,}원".format(int(n))
 
 
 # ----------------------------------------------------------------------------
@@ -493,8 +526,7 @@ class Game:
         if self.state in ("preview", "play"):
             self.state = "over"
             self.over_reason = reason
-            self.earned = self.score // COIN_DIV
-            self.total_coins = add_coins(self.earned)
+            self.earned, self.total_coins = add_coins(self.score)
             self.lock = 0.7
 
     def clear_stage(self):
@@ -511,9 +543,6 @@ class Game:
                 self.finish_intro()
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and self.skip_rect.collidepoint(e.pos):
                 self.finish_intro()
-            return True
-        if e.type == pygame.KEYDOWN and e.key == pygame.K_i and self.state == "title":
-            self.start_intro()
             return True
         if e.type == pygame.KEYDOWN:
             if e.key == pygame.K_ESCAPE:
@@ -617,7 +646,7 @@ class Game:
         rows, cols = grid_of(self.stage)
         self.text("%s %d  (%dx%d)" % (L["stage"], self.stage, rows, cols), self.f_m, (255, 255, 255), topleft=(30, 14))
         self.text("%s %d" % (L["score"], self.score), self.f_m, (255, 226, 140), midtop=(W // 2, 14))
-        self.text("%s %d" % (L["coins"], self.total_coins), self.f_s, (255, 220, 120), topright=(W - 30, 18))
+        self.text("%s %s" % (L["coins"], won(self.total_coins)), self.f_s, (255, 220, 120), topright=(W - 30, 18))
         if self.combo >= 2:
             self.text("%s x%d" % (L["combo"], self.combo), self.f_s, (255, 150, 170), topright=(W - 30, 44))
         frac = max(0.0, self.time_left / self.time_limit)
@@ -666,8 +695,7 @@ class Game:
             self.text(L["rule"], self.f_m, (210, 220, 245), center=(W // 2, 350))
             self.text(L["start"], self.f_m, (255, 226, 140), center=(W // 2, 420))
             if self.total_coins:
-                self.text("%s %d" % (L["total"], self.total_coins), self.f_s, (255, 220, 120), center=(W // 2, 480))
-            self.text(L["replay"], self.f_s, (150, 160, 190), bottomright=(W - 16, H - 10))
+                self.text("%s %s   (%s x%g)" % (L["total"], won(self.total_coins), L["mult"], load_multiplier()), self.f_s, (255, 220, 120), center=(W // 2, 480))
             return
 
         self.draw_hud()
@@ -688,7 +716,8 @@ class Game:
             self.overlay(L["timeup"] if self.over_reason == "timeup" else L["ended"], [
                 ("%s  %d" % (L["reached"], self.stage), (210, 220, 245)),
                 ("%s  %d" % (L["score"], self.score), (255, 226, 140)),
-                ("%s  +%d   (%s %d)" % (L["earned"], self.earned, L["total"], self.total_coins), (255, 220, 120)),
+                ("%s  +%s" % (L["earned"], won(self.earned)), (255, 220, 120)),
+                ("%s  %s" % (L["total"], won(self.total_coins)), (255, 220, 120)),
                 (L["retry"], (170, 180, 205))], (255, 150, 150))
 
 
