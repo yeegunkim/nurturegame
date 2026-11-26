@@ -1,1 +1,1 @@
-{"house": "house", "furniture": {"chair": "Black"}}
+{"house": "house", "furniture": {"chair": "Cottage"}, "game": {"food": 42.64, "hygiene": 88.75, "computer_level": 2, "computer_purchased": true, "food_inventory": {"삼각김밥": 2, "컵라면": 0, "샌드위치": 0, "도시락": 0, "치킨": 0, "건강식": 0}, "owned_furniture": ["bed:", "chair:", "chair:Cottage", "dining:", "fridge:", "kitchen:", "mirror:", "shower_base:", "sink:", "toilet:"]}}
