@@ -932,7 +932,10 @@ class ProfessorStore:
 
     def _read(self):
         if self.path is None:
+            safe_career_status()          # 저장 파일이 없으면 career_state 가 초기값으로 새로 만들어 줌
             self.path = resolve_professor_save()
+        if not self.path.is_file():
+            safe_career_status()          # 실행 중에 파일이 지워졌을 때도 초기값으로 복구
         with self.path.open(encoding="utf-8-sig") as f:
             data = json.load(f)
         if not isinstance(data, dict) or type(data.get("돈")) is not int or data["돈"] < 0:
