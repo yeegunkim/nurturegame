@@ -73,14 +73,16 @@ BX, BY = 3.45, 0.15              # 침대 기준점
 # 길찾기: 가구(OBST)를 피해 걷기  (0.5칸 간격 격자 + 다익스트라 + 경로 단순화)
 # ----------------------------------------------------------------------------
 GRID = 0.5
+WALL_MARGIN = 0.34             # 주택 칸막이(p_ 로 시작하는 벽)와 캐릭터 사이 최소 거리
 
 
 def blocked(x, y, m=0.22):
     """(x,y) 가 방 밖이거나 가구/칸막이에 너무 가까우면 True (m = 캐릭터 반지름)"""
     if x < 0.3 or x > NX - 0.3 or y < 0.3 or y > NY - 0.3:
         return True
-    for x0, y0, x1, y1 in OBST.values():
-        if x0 - m <= x <= x1 + m and y0 - m <= y <= y1 + m:
+    for name, (x0, y0, x1, y1) in OBST.items():
+        mm = WALL_MARGIN if name.startswith("p_") else m       # 칸막이(벽)는 몸이 벽 그림에 겹치지 않게 더 멀리 띄움
+        if x0 - mm <= x <= x1 + mm and y0 - mm <= y <= y1 + mm:
             return True
     return False
 
@@ -168,13 +170,18 @@ def plan(s, g):
 
 
 def screen_facing(dx, dy, prev):
-    """월드 이동 방향(dx,dy) → 화면에서 보이는 방향(down/up/left/right). 아이소메트릭이라 화면 방향으로 환산."""
-    sx, sy = (dx - dy) * TW / 2, (dx + dy) * TH / 2
-    if abs(sx) < 1e-6 and abs(sy) < 1e-6:
+    """월드 이동 방향(dx,dy) → 화면에서 보이는 방향.  아이소메트릭 축(↘ +x, ↙ +y)을 화면 방향으로 환산:
+    ↘ 오른쪽, ↙ 왼쪽(= 아래쪽 모습), ↖ 왼쪽, ↗ 오른쪽, 화면 세로 이동(dx==dy)은 아래/위"""
+    e = 1e-6
+    if abs(dx) < e and abs(dy) < e:
         return prev
-    if abs(sx) >= abs(sy) * 0.8:
-        return "right" if sx > 0 else "left"
-    return "down" if sy > 0 else "up"
+    if abs(dx) > abs(dy) + e:
+        return "right" if dx > 0 else "left"
+    if abs(dy) > abs(dx) + e:
+        return "down" if dy > 0 else "up"
+    if abs(dx - dy) < e:
+        return "down" if dx > 0 else "up"
+    return "right" if dx > 0 else "left"
 
 
 class Person:
@@ -2274,15 +2281,18 @@ class Room:
             if self.show_person:                      # 캐릭터는 위치(x+y)로 가구와 같은 깊이 순서에 끼워 넣음
                 p = self.person
                 depth = p.pos[0] + p.pos[1] + 0.01
-                action = self.interactions.action
-                if action in ("sit", "eat"):
-                    spec = self.interactions.spec()
-                    depth = IMG_KEY[spec["key"]] + spec["koff"]  # 1번: 의자 → 캐릭터 → 등받이
-                elif action == "sleep":
-                    depth = IMG_KEY["bed"] + 0.01
+                spec = self.interactions.spec()
+                if spec and spec["key"]:
+                    depth = IMG_KEY[spec["key"]] + spec["koff"]         # 의자·침대·샤워 중에는 그 가구 바로 앞/뒤
+                for name in self.person_over():                          # 냉장고 근처, 샤워·볼일 직후: 그 가구보다 위
+                    if name in IMG_KEY:
+                        depth = max(depth, IMG_KEY[name] + 0.01)
                 ents.append((depth, lambda: self.draw_person(screen)))
             for _, fn in sorted(ents, key=lambda e: e[0]):
                 fn()
+            if self.show_person:
+                self._bed_cover(screen)
+                self._partition_cover(screen)
         if self.img_front is not None:
             screen.blit(self.img_front, (0, 0))                  # 마당 울타리 등: 방·가구·캐릭터보다 위
         if self.debug:
@@ -2316,7 +2326,10 @@ class InteractionController:
     SEAT_POS = (3.12, 3.90)
     SHOWER_POS = (0.85, 0.85)
     HOUSE_DESTINATIONS = {
-        "banjiha": {"open": (1.15, 4.85), "sit": (3.03, 3.90)},
+        "banjiha": {
+            "open": (1.15, 4.85), "sit": (3.03, 3.90), "sleep": (3.23, 1.14),
+            "toilet": (1.96, 1.00), "wash": (0.95, 1.85),
+        },
         "apartment": {
             "sit": (10.35, 2.7), "sleep": (2.9, 1.7), "toilet": (5.55, 2.3),
             "wash": (5.6, 1.6), "open": (9.15, 2.55), "shower": (5.35, 0.85),
@@ -2396,13 +2409,8 @@ class InteractionController:
             rect = image.get_rect(center=row.center) if image is not None else row
             self.option_rects.append(rect)
 
-    def _nearest_path(self, destination):
+    def _nearest_path(self, destination, start=None):
         x, y = destination
-        start = tuple(self.room.person.pos)
-        prefix = []
-        if blocked(*start) and (self.action == "shower" or self.leaving_shower):
-            start = self.shower_entry
-            prefix = [start]
         candidates = [
             (x + dx * 0.25, y + dy * 0.25)
             for radius in range(0, 9)
@@ -2416,10 +2424,10 @@ class InteractionController:
         ]
         candidates = sorted(set(candidates), key=lambda point: math.hypot(point[0] - x, point[1] - y))
         for point in candidates:
-            if walkable(*point):
-                path = plan(start, point)
+            if walkable(*point) and not wall_between(point, destination):      # 벽 반대편 칸은 제외 (벽 뚫고 이동 방지)
+                path = plan(start or self.room.person.pos, point)
                 if path:
-                    return prefix + path
+                    return path
         return None
 
     def _move_to(self, destination, action=None, facing=None):
@@ -2428,10 +2436,16 @@ class InteractionController:
             if path:
                 # The enclosure is normally blocked; enter it only for the shower action.
                 path.append(destination)
+        elif self.action == "shower":
+            # 샤워 중에 다른 곳을 클릭: 샤워를 멈추고 부스 입구까지 나온 뒤 목적지로 이동
+            path = self._nearest_path(destination, tuple(self.shower_entry))
+            if path:
+                path = [tuple(self.shower_entry)] + path
         else:
             path = self._nearest_path(destination)
         if not path:
             return False
+        left_shower = self.action == "shower"
         person = self.room.person
         self.room.meal = None
         person.fast = False
@@ -2441,9 +2455,9 @@ class InteractionController:
         self.pending_facing = facing
         self.walking_to_click = action is None
         self.leaving_shower = False
+        self.boost = (tuple(self.shower_entry), 2.2, ("shower_base", "glass")) if left_shower else None
         self.action = None
         self.action_time = 0.0
-        self.boost = None                      # 가구 동작 직후 캐릭터 그리기 순서 보정
         return True
 
     def _hit_image(self, name, pos):
@@ -2574,7 +2588,10 @@ class InteractionController:
             duration = {"sleep": 8.0, "shower": 5.0, "wash": 4.0, "open": 3.0, "toilet": 5.0, "eat": 5.0}[self.action]
             if self.action_time < duration:
                 return True
+            if self.action == "toilet":
+                self.boost = (tuple(person.pos), 1.8, ("toilet",))
             if self.action == "shower":
+                self.boost = (tuple(self.shower_entry), 2.2, ("shower_base", "glass"))
                 self.room.progress.hygiene = min(100.0, self.room.progress.hygiene + 40)
                 self.room.save_game()
                 self.action = None
