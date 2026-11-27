@@ -3,60 +3,105 @@ import math
 import os
 import random
 import sys
+import tempfile
 from pathlib import Path
 
 import pygame
 
 
 W, H = 1100, 720
-IMAGE_DIR = Path(__file__).resolve().parent / "image"
-PROFESSOR_RUN_RECORD_PATH = Path(__file__).resolve().parent / "professor_run_record.json"
-CHARACTER_DIR = Path(__file__).resolve().parents[2] / "img" / "character"
+MINIGAME_DIR = Path(__file__).resolve().parent
+SOURCE_DIR = MINIGAME_DIR.parents[1]
+IMAGE_DIR = MINIGAME_DIR / "image"
+CHARACTER_DIR = SOURCE_DIR / "img" / "character"
+LEGACY_RECORD_PATH = MINIGAME_DIR / "professor_run_record.json"
+BEST_DODGED_KEY = "업무피하기최고기록"
+
+# 미니게임 메뉴와 단독 실행에서 같은 승급 저장 경로를 사용한다.
+career_dir = str(SOURCE_DIR / "career")
+if career_dir not in sys.path:
+    sys.path.insert(0, career_dir)
+import career_state
 
 
-# 미니게임 최고 기록 저장
+def _read_save(path):
+    with path.open(encoding="utf-8-sig") as save_file:
+        data = json.load(save_file)
+    if not isinstance(data, dict):
+        raise ValueError("저장 데이터는 JSON 객체여야 합니다.")
+    return data
+
+
+def _best_dodged(data, key):
+    value = data.get(key, 0)
+    return value if type(value) is int and value >= 0 else 0
+
+
 def _professor_run_load_record(game):
     game._professor_run_record = 0
-    game._professor_run_coins = 0
-    try:
-        with open(PROFESSOR_RUN_RECORD_PATH, "r", encoding="utf-8") as record_file:
-            data = json.load(record_file)
-        record = data.get("best_dodged") if isinstance(data, dict) else None
-        if isinstance(record, int) and not isinstance(record, bool) and record >= 0:
-            game._professor_run_record = record
-            coins = data.get("coins", 0)
-            if isinstance(coins, int) and not isinstance(coins, bool) and coins >= 0:
-                game._professor_run_coins = coins
-            else:
-                raise ValueError("코인 데이터 형식이 올바르지 않습니다.")
-        else:
-            if isinstance(data, dict) and "best_score" in data:
-                return
-            raise ValueError("최고 기록 데이터 형식이 올바르지 않습니다.")
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError, TypeError) as exc:
-        print("[교수님의 월급 루팡] 최고 기록을 읽지 못했습니다: %s" % exc, file=sys.stderr)
+    for path, key in ((career_state.SAVE_PATH, BEST_DODGED_KEY),
+                      (LEGACY_RECORD_PATH, "best_dodged")):
+        try:
+            record = _best_dodged(_read_save(path), key)
+            game._professor_run_record = max(game._professor_run_record, record)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            print("[교수님의 월급 루팡] 최고 기록을 읽지 못했습니다: %s" % exc,
+                  file=sys.stderr)
 
 
-def _professor_run_save_record(game):
-    temp_path = str(PROFESSOR_RUN_RECORD_PATH) + ".tmp"
+def _reward_multiplier(data):
     try:
-        with open(temp_path, "w", encoding="utf-8") as record_file:
-            json.dump({
-                "best_dodged": game._professor_run_record,
-                "coins": game._professor_run_coins,
-            }, record_file, indent=2)
-        os.replace(temp_path, PROFESSOR_RUN_RECORD_PATH)
-    except OSError as exc:
-        print("[교수님의 월급 루팡] 최고 기록을 저장하지 못했습니다: %s" % exc, file=sys.stderr)
+        multiplier = float(data.get("보상배율", 1))
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    return multiplier if math.isfinite(multiplier) and multiplier > 0 else 1.0
+
+
+def _write_save(path, data):
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=".professor_save_", suffix=".tmp", delete=False) as save_file:
+            temp_path = Path(save_file.name)
+            json.dump(data, save_file, ensure_ascii=False, indent=2)
+            save_file.write("\n")
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def _professor_run_award(game):
+    path = career_state.SAVE_PATH
+    try:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        # 승급과 같은 잠금 안에서 상금, 횟수, 최고 기록을 함께 반영한다.
+        with career_state._file_lock():
+            data = _read_save(path)
+            base_reward = game._professor_run_dodged // 5
+            prize = int(round(base_reward * _reward_multiplier(data)))
+            for key, increment in (("돈", prize), ("누적상금", prize), ("미니게임횟수", 1)):
+                data[key] = int(data.get(key, 0)) + increment
+            best = max(game._professor_run_record, _best_dodged(data, BEST_DODGED_KEY))
+            data[BEST_DODGED_KEY] = best
+            _write_save(path, data)
+        game._professor_run_record = best
+        return prize
+    except (OSError, ValueError, TypeError, OverflowError) as exc:
+        print("[교수님의 월급 루팡] 상금을 저장하지 못했습니다: %s" % exc, file=sys.stderr)
+        return None
 
 
 def _professor_run_finish(game):
-    if game._professor_run_dodged > game._professor_run_record:
-        game._professor_run_record = game._professor_run_dodged
-        _professor_run_save_record(game)
+    if not game._professor_run_started or game._professor_run_over:
+        return
     game._professor_run_over = True
+    game._professor_run_record = max(game._professor_run_record, game._professor_run_dodged)
+    game._professor_run_prize = _professor_run_award(game)
 
 
 def _professor_run_assets(game):
@@ -114,7 +159,7 @@ def _professor_run_reset(game):
     game._professor_run_hazard_batch = []
     game._professor_run_lives = 3
     game._professor_run_dodged = 0
-    game._professor_run_coins_earned = 0
+    game._professor_run_prize = None
     game._professor_run_over = False
     game._professor_run_started = False
 
@@ -130,6 +175,7 @@ def _professor_run_handle(game, event):
         return False
     if event.type == pygame.KEYDOWN:
         if event.key == pygame.K_ESCAPE:
+            _professor_run_finish(game)
             game._professor_run_active = False
             return False
         if not game._professor_run_started:
@@ -149,6 +195,7 @@ def _professor_run_handle(game, event):
             return True
         if (not game._professor_run_over
                 and game.game_back_rect.collidepoint(event.pos)):
+            _professor_run_finish(game)
             game._professor_run_active = False
             return False
         if game._professor_run_over:
@@ -336,7 +383,6 @@ def _professor_run_draw(game):
         player_rect = pygame.Rect(int(game._professor_run_player_x - 33),
                                   H - 178, 66, 100)
         remaining = []
-        earned_coins = 0
         for item in game._professor_run_items:
             item[2] += item[4] * dt
             hazard_rect = pygame.Rect(int(item[1] - item[3] / 2), int(item[2]),
@@ -349,15 +395,7 @@ def _professor_run_draw(game):
                 remaining.append(item)
             elif not game._professor_run_over:
                 game._professor_run_dodged += 1
-                new_coin_total = game._professor_run_dodged // 5
-                coins_for_dodge = new_coin_total - game._professor_run_coins_earned
-                if coins_for_dodge:
-                    game._professor_run_coins_earned = new_coin_total
-                    game._professor_run_coins += coins_for_dodge
-                    earned_coins += coins_for_dodge
         game._professor_run_items = remaining
-        if earned_coins:
-            _professor_run_save_record(game)
 
     screen = game.screen
     _professor_run_draw_background(game)
@@ -412,14 +450,16 @@ def _professor_run_draw(game):
             center=(notice_panel.centerx, notice_panel.y + 63)))
     if game._professor_run_over:
         screen.blit(game._professor_run_gameover_background, (0, 0))
-        reward = game.f_m.render("피한 업무 %d개 · 코인 +%d" %
-                                 (game._professor_run_dodged,
-                                  game._professor_run_coins_earned),
-                                 True, (255, 244, 205))
-        reward_panel = pygame.Rect(W // 2 - 190, 435, 380, 40)
+        prize = game._professor_run_prize
+        reward_label = "상금 저장 실패" if prize is None else f"상금 +{prize:,}원"
+        reward = game.f_m.render(
+            f"피한 업무 {game._professor_run_dodged}개 · {reward_label}",
+            True, (255, 244, 205))
+        reward_rect = reward.get_rect(center=(W // 2, 455))
+        reward_panel = reward_rect.inflate(40, 16)
         pygame.draw.rect(screen, (20, 28, 48), reward_panel)
         pygame.draw.rect(screen, (224, 190, 111), reward_panel, 2)
-        screen.blit(reward, reward.get_rect(center=reward_panel.center))
+        screen.blit(reward, reward_rect)
 
         buttons = (
             (game._professor_run_restart_rect, "다시 시작",
