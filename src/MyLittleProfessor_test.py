@@ -472,7 +472,6 @@ HOUSE_PRICES = {"banjiha": 0, "apartment": 5000000, "house": 30000000}
 SHOP_TABS = ("음식", "의상", "가구", "컴퓨터", "부동산")
 OUTFITS = {"기본 의상": (0, None), "빨간 넥타이": (15000, (180, 57, 58)), "파란 넥타이": (20000, (55, 105, 173)), "초록 스카프": (25000, (60, 137, 89))}
 ENERGY_DECAY_SECONDS = 15.0
-HOUSE_SEL_GAP, HOUSE_BTN_GAP = 10, 8                        # 집 선택 버튼: 출근하기 버튼 아래 간격 / 하위 버튼 사이 간격
 
 
 def rect_order(rects):
@@ -590,7 +589,6 @@ MINIGAMES = [
     {"card": "professor_escape", "dir": os.path.join("mini_games", "professor_escape"), "module": "professor_escape",
      "caption": "교수님 탈출"},
 ]
-WORK_BTN_POS = (W - 190, 20)                             # 출근하기 버튼 왼쪽 위 좌표
 
 
 def play_minigame(screen, entry):
@@ -762,10 +760,16 @@ FACINGS = ("down", "left", "right", "up")   # chara_방향_단계.png (단계 0/
 #   MOTION_RES : 도트를 몇 배로 키워 그린 이미지인지 (기본 1).  잠자기는 도트 한 칸을 8칸으로 키운 그림을 비스듬히 돌려서 만듦
 MOTION_DIR = "img/character/"
 MOTION_RES = {"sleep": 8}
+# 식탁 위 컴퓨터 (반지하·아파트): 기존 computer_lv 이미지를 그대로 사용. 식사 중에는 사라졌다가 식사 후 다시 나타남
+# default = 기존 computer_lvN.png, left = computer_lvN_left.png(좌우반전, 같은 폴더)
+TABLE_PC_SIDE = {"banjiha": "default", "apartment": "left"}
+TABLE_PC_ANCHOR = (39, 27)        # 식탁 그림 왼쪽 위 기준, 컴퓨터 그림의 가로 무게중심·맨 아래가 놓일 위치 (식탁 상판 가운데)
 MOTIONS = {
     "shower":    (4, 0.30, 9, 35),
     "sit_left":  (2, 0.90, 9, 28),
     "sit_right": (2, 0.90, 9, 28),
+    "eat_left":  (4, 0.30, 9, 28),
+    "eat_right": (4, 0.30, 9, 28),
     "sleep":     (4, 0.70, 20, 20),
     "toilet":    (2, 0.90, 9, 28),
     "wash":      (4, 0.25, 8, 33),
@@ -822,12 +826,29 @@ PC_NAMES = ("레트로 CRT", "개량형 CRT", "LCD 컴퓨터", "연구용 PC", "
 PC_FIRST_PRICE = 30000
 PC_ASSET_DIR = os.path.join("img", "furniture", "utilityroom", "computer")
 # 책상 상판 위 스프라이트 기준점. 실제 desk.png에 맞춰 여기만 조절 가능.
-PC_DESK_ANCHOR = (6.75, 6.4, 43)
-PC_SPRITE_OFFSET = (-40, -56)
+PC_DESK_CENTER = (6.575, 6.4, 30)   # 주택 책상 상판 가운데 (책상 영역 x 6.15~7.0, y 5.5~7.3 의 중심, 상판 높이 30)
+PC_DESK_BOTTOM = 8                  # 상판 가운데에서 컴퓨터 그림 맨 아래(키보드 끝)까지 내려오는 픽셀
+PC_SCALE = 0.7                      # 컴퓨터 그림 전체 크기 비율 (그림 파일은 원본 그대로, 불러올 때 부드럽게 축소)
+PC_DESK_FINE = (0, 0)               # 화면에서 픽셀 단위로 미세 조정 (x, y)
 
 
 def pc_path(level):
     return os.path.join(PC_ASSET_DIR, f"computer_lv{level}.png")
+
+
+def load_pc_image(path):
+    img = pygame.image.load(path).convert_alpha()
+    return pygame.transform.smoothscale(img, (round(img.get_width() * PC_SCALE), round(img.get_height() * PC_SCALE)))
+
+
+def pc_anchor(img):
+    """컴퓨터 그림에서 가로 무게중심(모니터 쪽으로 쏠림)과 맨 아래 y — 상판 가운데에 맞출 기준점"""
+    return pygame.mask.from_surface(img).centroid()[0], img.get_bounding_rect().bottom
+
+
+def pc_desk_path(level):
+    # 주택 책상 위 컴퓨터: 앉은 캐릭터를 향하도록 화면이 안 보이는 뒷모습의 좌우반전 이미지
+    return os.path.join(PC_ASSET_DIR, f"computer_lv{level}_back.png")
 PC_BONUS_PER_LEVEL = 0.02  # 업그레이드 1회당 연구 승급 성공 확률 +2%p
 
 
@@ -1054,11 +1075,13 @@ class Progress:
         if self.outfit not in self.owned_outfits:
             self.outfit = "기본 의상"
         self.hygiene = max(0, min(100, float(data.get("hygiene", 75))))
-        # 이전 버전의 무료 기본 PC는 미구매로 전환하되 유료 업그레이드는 보존.
-        old_level = int(data.get("computer_level", 0))
-        if old_level == 1 and not data.get("computer_purchased", False):
-            old_level = 0
-        self.computer_level = max(0, min(PC_MAX_LEVEL, old_level))
+        # Lv.1 컴퓨터는 기본 보유(구매 완료)로 시작하고, 이후 업그레이드는 순서대로 구매.
+        self.computer_level = max(1, min(PC_MAX_LEVEL, int(data.get("computer_level", 1))))      # 지금 적용 중인 레벨
+        # 구매한 컴퓨터 레벨 목록: 적용 중인 레벨 이하는 순서대로 구매한 것으로 보고 모두 보유 처리
+        self.owned_computers = set(range(1, self.computer_level + 1))
+        saved_pcs = data.get("owned_computers", [])
+        if isinstance(saved_pcs, list):
+            self.owned_computers.update(int(v) for v in saved_pcs if isinstance(v, int) and 1 <= v <= PC_MAX_LEVEL)
         saved_food = data.get("food_inventory", {})
         self.food_inventory = {name: max(0, int(saved_food.get(name, 0))) for name in FOOD_INFO} if isinstance(saved_food, dict) else {n: 0 for n in FOOD_INFO}
         owned = data.get("owned_furniture", [])
@@ -1079,9 +1102,10 @@ class Progress:
 
     @property
     def upgrade_cost(self):
-        if self.computer_level >= PC_MAX_LEVEL:
+        top = max(self.owned_computers)                          # 다음에 살 수 있는 컴퓨터는 구매한 가장 높은 레벨의 다음 레벨
+        if top >= PC_MAX_LEVEL:
             return 0
-        return PC_FIRST_PRICE if self.computer_level == 0 else self.computer_level * 40000
+        return top * 40000
 
     @property
     def money(self):
@@ -1112,7 +1136,7 @@ class Progress:
     def to_dict(self):
         return {"food": round(self.food, 2), "bladder": round(self.bladder, 2),
                 "owned_houses": sorted(self.owned_houses), "owned_outfits": sorted(self.owned_outfits), "outfit": self.outfit,
-                "hygiene": round(self.hygiene, 2), "computer_level": self.computer_level,
+                "hygiene": round(self.hygiene, 2), "computer_level": self.computer_level, "owned_computers": sorted(self.owned_computers),
                 "computer_purchased": self.computer_level > 0,
                 "food_inventory": self.food_inventory,
                 "owned_furniture": sorted(self.owned_furniture)}
@@ -1328,9 +1352,13 @@ class ItemPopup:
             if item["kind"] == "outfit": active = item["name"] in owner.owned_outfits
             if item["kind"] == "house": active = item["key"] in owner.owned_houses
             hot = rect.collidepoint(pygame.mouse.get_pos())
+            # 초록색 배경은 지금 적용 중인 아이템만 (가구 / 의상 / 컴퓨터 레벨 / 현재 거주 중인 집)
+            applied = ((item["kind"] == "furniture" and selected) or (item["kind"] == "outfit" and owner.outfit == item["name"])
+                       or (item["kind"] == "computer" and item["level"] == owner.computer_level)
+                       or (item["kind"] == "house" and item["key"] == HOUSE["key"]))
             pygame.draw.rect(screen, RETRO_DARK, rect)
             pygame.draw.rect(screen, RETRO_EDGE, rect.inflate(-4,-4))
-            pygame.draw.rect(screen, RETRO_LCD if active else ((255,235,191) if hot else RETRO_PAPER), rect.inflate(-8,-8))
+            pygame.draw.rect(screen, RETRO_LCD if applied else ((255,235,191) if hot else RETRO_PAPER), rect.inflate(-8,-8))
             plate = pygame.Rect(rect.x+7,rect.y+8,60,66)
             pygame.draw.rect(screen, RETRO_EDGE, plate)
             pygame.draw.rect(screen, (222,224,177), plate.inflate(-4,-4))
@@ -1346,33 +1374,30 @@ class ItemPopup:
                 action = ("현재 거주 중" if item["key"] == HOUSE["key"] else "이사하기") if active else f"{item['price']:,}원 · 집 구매"
             elif item["kind"] == "outfit":
                 self._write(screen, item["name"], rect.x+76, rect.y+8)
-                self._write(screen, "착용 중" if owner.outfit == item["name"] else ("보유 중" if active else "구매 후 바로 착용"), rect.x+76, rect.y+33, RETRO_LCD_DARK, self.small)
-                action = "착용하기" if active else f"{item['price']:,}원 · 구매"
+                action = "착용 중" if owner.outfit == item["name"] else ("보유 중" if active else f"{item['price']:,}원 · 구매")
             elif item["kind"] == "computer":
                 level = item["level"]
                 self._write(screen, f"Lv.{level}  {item['name']}", rect.x + 76, rect.y + 8)
                 self._write(screen, f"연구 성공률 +{(level - 1)*2}%p", rect.x + 76, rect.y + 33, RETRO_LCD_DARK, self.small)
-                if level < owner.computer_level:
-                    action = "이전 모델"
-                elif level == owner.computer_level:
-                    action = "보유 중 (주택 자동 배치)"
-                elif level == owner.computer_level + 1:
+                top = max(owner.owned_computers)
+                if level in owner.owned_computers:
+                    action = "적용 중" if level == owner.computer_level else "보유 중"
+                elif level == top + 1:
                     action = f"{item['price']:,}원 · " + ("구매" if level == 1 else "업그레이드")
                 else:
                     action = "이전 레벨 구매 필요"
             else:
                 self._write(screen, f"{item['label']} / {item['style_label']}", rect.x + 76, rect.y + 10, font=self.font)
                 if self.mode == "shop":
-                    action = "구매완료" if owned else f"{item['price']:,}원 · 구매"
+                    action = "적용 중" if selected else ("보유 중" if owned else f"{item['price']:,}원 · 구매")
                 else:
-                    action = "현재 배치 중" if selected else "배치하기"
-            pygame.draw.rect(screen, RETRO_HEADER if not active else (66,75,55), (rect.x+73,rect.y+54,rect.width-80,22))
+                    action = "적용 중" if selected else "보유 중"
+            pygame.draw.rect(screen, (66,75,55) if applied else RETRO_HEADER, (rect.x+73,rect.y+54,rect.width-80,22))
             self._write(screen, action, rect.x+80, rect.y+55, RETRO_GOLD, self.small)
         screen.set_clip(None)
         if not entries:
             self._write(screen, "보유한 아이템이 없습니다. 상점에서 구매해 주세요.", viewport.x + 42, viewport.y + 50)
-        hint = ("컴퓨터는 주택에만 자동 배치됩니다. 다른 집에서는 구매만 가능" if self.mode == "shop" and self.category == "컴퓨터"
-                else "마우스 휠로 목록 이동 | 구매 아이템은 save.json에 저장")
+        hint = "마우스 휠로 목록 이동 | 구매 아이템은 save.json에 저장"
         pygame.draw.rect(screen, (210,180,132), (self.panel.x+15,self.panel.bottom-66,self.panel.width-30,54))
         self._write(screen, hint, self.panel.x + 25, self.panel.bottom - 59, RETRO_DARK, self.small)
         if room.toast and pygame.time.get_ticks() < room.toast_until:
@@ -1444,24 +1469,6 @@ def draw_food(screen, name, center, scale=1., remaining=1.):
     size = (max(1,round(40*scale)),max(1,round(32*scale)))
     surf = pygame.transform.scale(surf,size)
     screen.blit(surf, surf.get_rect(center=center))
-
-
-def empty_table(size, style):
-    """원본 식탁에 음식 모형이 합쳐졌을 때 사용하는 투명 빈 식탁 대체 이미지."""
-    w,h = size
-    surf=pygame.Surface(size, pygame.SRCALPHA)
-    c={"Black":(65,63,68),"Sage":(137,157,121),"WalnutWood":(123,79,52),"Retro":(188,131,78),"Cottage":(218,196,160),"AntiqurRococo":(224,200,150),"MidCentury":(162,108,66)}.get(style,(191,144,99))
-    dark=tuple(int(v*.66) for v in c)
-    def pt(x,y): return (round(w*x),round(h*y))
-    def poly(points,color): pygame.draw.polygon(surf,color,[pt(*v) for v in points])
-    for x,y in ((.12,.35),(.5,.55),(.86,.35)):
-        poly([(x,y),(x+.06,y),(x+.06,min(.99,y+.40)),(x,min(.99,y+.40))],dark)
-    top=[(.02,.28),(.50,.04),(.98,.28),(.50,.54)]
-    poly([(.02,.28),(.50,.54),(.50,.63),(.02,.37)],dark)
-    poly([(.98,.28),(.50,.54),(.50,.63),(.98,.37)],tuple(int(v*.82) for v in c))
-    poly(top,c)
-    pygame.draw.lines(surf,dark,True,[pt(*v) for v in top],max(1,w//65))
-    return surf
 
 
 def draw_outfit(screen, name, spr, origin, facing):
@@ -1709,13 +1716,8 @@ class ComputerDesktop:
 class Room:
     def __init__(self):
         self._cache = {}                                                        # 집별 이미지 (한 번 읽은 뒤 재사용)
-        self.house_open = False
-        self.furniture_btn = pygame.image.load("img/ui/button/furniture.png").convert_alpha()
-        self.furniture_btn_hover = pygame.image.load("img/ui/button/furniture_hover.png").convert_alpha()
-        self.furniture_rect = self.furniture_btn.get_rect(topleft=(W-190, 76))
         self.popup = None  # ItemPopup("shop" / "furniture" / "fridge")
         self.desktop = None  # ComputerDesktop: 상점/연구가 닫히면 바탕화면으로 복귀
-        self.computer_btn = pygame.Rect(W-190, 20, 154, 43)
         self.meal = None
         self.pc_image = self.pc_rect = self.pc_mask = None
         self.toast, self.toast_until = "", 0
@@ -1737,6 +1739,8 @@ class Room:
                 self.img_motion[(name, i, False)] = spr
                 self.img_motion[(name, i, True)] = pygame.transform.flip(spr, True, False)
         self.img_shadow = pygame.image.load("img/character/shadow.png").convert_alpha()
+        self.table_pc_cache = {}
+        self.table_pc_hit = None
         self.menu = None                                                        # 미니게임 선택 창 (열려 있을 때만)
         self.show_person = SHOW_PERSON
         self.debug = False
@@ -1758,7 +1762,6 @@ class Room:
         self.research_error_until = 0
 
     def open_research(self):
-        self.house_open = False
         self.interactions.menu_rect = None
         self.progress.store.refresh()
         if story_gui is None:
@@ -1791,7 +1794,6 @@ class Room:
         self.toast_until = pygame.time.get_ticks() + 2500
 
     def open_popup(self, mode, category=None):
-        self.house_open = False
         self.interactions.menu_rect = None
         self.progress.store.refresh()
         self.interactions.last_floor_click = None
@@ -1827,11 +1829,14 @@ class Room:
             return
         if item["kind"] == "outfit":
             name = item["name"]
-            if name not in self.progress.owned_outfits:
+            if name not in self.progress.owned_outfits:             # 처음 누르면 구매만, 보유 중인 의상을 누르면 착용
                 if not self.progress.spend(price):
                     self.notify("게임머니 부족 또는 저장 오류")
                     return
                 self.progress.owned_outfits.add(name)
+                self.save_game()
+                self.notify(f"{name} 구매 완료! 다시 누르면 착용합니다.")
+                return
             self.progress.outfit = name
             self.save_game()
             self.notify(f"{name} 착용 완료!")
@@ -1848,7 +1853,7 @@ class Room:
         else:
             ident = furniture_id(item["name"], item["style"])
             if ident in self.progress.owned_furniture:
-                self.notify("이미 구매한 가구입니다. 가구 버튼에서 배치하세요.")
+                self.equip_furniture(item)                       # 보유 중인 가구를 누르면 바로 적용(적용 중으로 변경)
                 return
             if not self.progress.spend(price):
                 self.notify("저장 파일을 확인해 주세요." if self.progress.store.error else "게임머니가 부족합니다.")
@@ -1885,47 +1890,59 @@ class Room:
             self.notify("상점에서 먼저 구매해야 합니다.")
             return
         if self.change_furniture(item["folder"], item["name"], item["style"]):
-            self.notify(f"{item['label']}({item['style_label']}) 배치 완료!")
+            self.notify(f"{item['label']}({item['style_label']}) 적용 완료!")
         else:
             self.notify("현재 집에는 설치할 수 없거나 이미지가 없습니다.")
 
     def upgrade_computer(self, level):
-        if level <= self.progress.computer_level:
-            self.notify("이미 구매한 컴퓨터 또는 이전 모델입니다.")
+        if level in self.progress.owned_computers:              # 보유 중인 컴퓨터를 누르면 그 모델로 적용
+            if level == self.progress.computer_level:
+                self.notify(f"Lv.{level} 컴퓨터를 이미 적용 중입니다.")
+                return
+            self.progress.computer_level = level
+            self.refresh_computer()
+            self.save_game()
+            self.notify(f"Lv.{level} 컴퓨터 적용 완료! 연구 성공률 +{self.progress.bonus * 100:.0f}%p")
             return
-        if level != self.progress.computer_level + 1 or level > PC_MAX_LEVEL:
+        if level != max(self.progress.owned_computers) + 1 or level > PC_MAX_LEVEL:
             self.notify("이전 레벨부터 순서대로 구매해 주세요.")
             return
         try:
-            image = pygame.image.load(pc_path(level)).convert_alpha()
+            image = load_pc_image(pc_desk_path(level))
         except (OSError, pygame.error):
             self.notify("컴퓨터 PNG가 없습니다. img 폴더를 확인하세요.")
             return
         if not self.progress.spend(self.progress.upgrade_cost):
             self.notify("저장 파일을 확인해 주세요." if self.progress.store.error else "게임머니가 부족합니다.")
             return
-        self.progress.computer_level = level
-        self.refresh_computer(image)
+        self.progress.owned_computers.add(level)
         self.save_game()
-        self.notify(f"Lv.{level} 구매 완료! 연구 성공률 +{self.progress.bonus * 100:.0f}%p")
+        self.notify(f"Lv.{level} 구매 완료! 다시 누르면 적용합니다.")
 
     def refresh_computer(self, image=None):
         self.pc_image = self.pc_rect = self.pc_mask = None
         if HOUSE["key"] != "house" or not self.progress.computer_level:
             return
         try:
-            self.pc_image = image if image is not None else pygame.image.load(pc_path(self.progress.computer_level)).convert_alpha()
+            self.pc_image = image if image is not None else load_pc_image(pc_desk_path(self.progress.computer_level))
         except (OSError, pygame.error):
             self.notify("컴퓨터 PNG를 불러올 수 없습니다.")
             return
-        x, y = iso(*PC_DESK_ANCHOR)
-        dx, dy = PC_SPRITE_OFFSET
-        self.pc_rect = self.pc_image.get_rect(topleft=(round(x + dx), round(y + dy)))
+        x, y = iso(*PC_DESK_CENTER)
+        cx, bottom = pc_anchor(self.pc_image)                      # 컴퓨터 그림의 가로 무게중심을 책상 상판 가운데에 맞춤
+        self.pc_rect = self.pc_image.get_rect(topleft=(round(x + PC_DESK_FINE[0] - cx), round(y + PC_DESK_FINE[1] + PC_DESK_BOTTOM - bottom)))
         self.pc_mask = pygame.mask.from_surface(self.pc_image)
 
     def hit_computer(self, pos):
-        return (self.pc_rect is not None and self.pc_rect.collidepoint(pos)
-                and bool(self.pc_mask.get_at((pos[0] - self.pc_rect.x, pos[1] - self.pc_rect.y))))
+        """클릭한 곳이 컴퓨터면 그 컴퓨터의 Rect, 아니면 None"""
+        if self.table_pc_hit is not None:                        # 반지하·아파트: 식탁 위 컴퓨터 (식사 중에는 안 그려져서 클릭 불가)
+            rect, mask = self.table_pc_hit
+            if rect.collidepoint(pos) and mask.get_at((pos[0] - rect.x, pos[1] - rect.y)):
+                return rect
+        if (self.pc_rect is not None and self.pc_rect.collidepoint(pos)
+                and self.pc_mask.get_at((pos[0] - self.pc_rect.x, pos[1] - self.pc_rect.y))):
+            return self.pc_rect
+        return None
 
     def current_status(self):
         return self.progress.store.data
@@ -1994,7 +2011,6 @@ class Room:
         self.bg_layers = self.bg_layers_cache[key]
         self.img = self.base_images.copy()
         self.mirror = None
-        self.prepare_dining()
         for folder, items in FurnitureShop.CATEGORIES.values():
             for _, name in items:
                 style = self.furniture_choices.get(name)
@@ -2045,8 +2061,6 @@ class Room:
             self.mirror = replacements["mirror"]
         else:
             self.img.update(replacements)
-            if name == "dining":
-                self.prepare_dining(style)
         return True
 
     def change_furniture(self, folder, name, style):
@@ -2062,16 +2076,6 @@ class Room:
         return True
 
     # === 가구 디자인 적용과 저장 끝 ===
-
-    def prepare_dining(self, style=""):
-        # 가구 PNG에 음식이 합쳐진 경우를 위해 빈 식탁 PNG 우선, 없으면 빈 도트 식탁 생성.
-        path = os.path.join("img", "furniture", "kitchen", style, "dining_empty.png")
-        original = self.img["dining"]
-        try:
-            image = pygame.image.load(path).convert_alpha()
-            self.img["dining"] = pygame.transform.scale(image, original.get_size())
-        except (OSError, pygame.error):
-            self.img["dining"] = empty_table(original.get_size(), style)
 
     def open_computer_menu(self, rect=None):
         self.interactions.last_floor_click = None
@@ -2116,6 +2120,8 @@ class Room:
 
 # === 가구 그리기와 캐릭터 앞뒤 순서 시작 ===
     def draw_img(self, screen, name):
+        if name == "dining":
+            self.table_pc_hit = None                             # 식사 중이면 컴퓨터가 안 그려지므로 클릭 대상에서도 제외
         screen.blit(self.img[name], IMG_POS[name])
         # 컴퓨터는 책상과 같은 깊이 레이어에서 그려 캐릭터/칸막이와 앞뒤 정렬.
         if name == "desk" and self.pc_image is not None:
@@ -2123,12 +2129,23 @@ class Room:
         if name == "dining" and self.meal and self.interactions.action == "eat":
             rect = self.img[name].get_rect(topleft=IMG_POS[name])
             draw_food(screen, self.meal, (rect.centerx, rect.y+max(8, round(rect.height*.25))), 0.85, remaining=max(.15, 1-self.interactions.action_time/5))
+        elif name == "dining" and HOUSE["key"] in TABLE_PC_SIDE:
+            # 평소에는 식탁 위에 컴퓨터(레벨 0이면 Lv.1), 식사 중에는 음식만
+            level, side = max(1, self.progress.computer_level), TABLE_PC_SIDE[HOUSE["key"]]
+            if (level, side) not in self.table_pc_cache:
+                path = pc_path(level) if side == "default" else pc_path(level)[:-4] + "_left.png"
+                self.table_pc_cache[(level, side)] = load_pc_image(path)
+            img = self.table_pc_cache[(level, side)]
+            cx, bottom = pc_anchor(img)
+            pos = (IMG_POS[name][0] + TABLE_PC_ANCHOR[0] - cx, IMG_POS[name][1] + TABLE_PC_ANCHOR[1] - bottom)
+            screen.blit(img, pos)
+            self.table_pc_hit = (img.get_rect(topleft=pos), pygame.mask.from_surface(img))   # 식탁 위 컴퓨터도 클릭하면 컴퓨터 메뉴가 열림
 
     def person_over(self):
         """걸어다닐 때 캐릭터를 그 가구보다 위(앞)에 그려야 하는 가구 이름들: 냉장고 근처, 샤워·볼일 직후"""
         ic = self.interactions
-        if ic.action is not None or ic.pending_action:
-            return ()
+        if ic.action is not None or (ic.pending_action and ic.pending_action not in ("open", "work", "computer", "research", "eat")):
+            return ()                                            # 냉장고·출근·컴퓨터·식사 등으로 걸어가는 중에도 냉장고보다 위에 그림
         px, py = self.person.pos
         names = []
         fr = OBST.get("fridge")
@@ -2297,11 +2314,6 @@ class Room:
             screen.blit(self.img_front, (0, 0))                  # 마당 울타리 등: 방·가구·캐릭터보다 위
         if self.debug:
             self.draw_debug(screen)
-        furniture_hover = self.furniture_rect.collidepoint(pygame.mouse.get_pos()) or (self.popup is not None and self.popup.mode == "furniture")
-        screen.blit(self.furniture_btn_hover if furniture_hover else self.furniture_btn, self.furniture_rect)
-        # 책상/PC가 없는 집에서는 동일한 컴퓨터 메뉴에 접속하는 임시 UI를 제공합니다.
-        if self.pc_rect is None:
-            retro_button(screen, self.computer_btn, "컴퓨터 접속", self.research_font)
         self.draw_status(screen)
         self.interactions.draw(screen)
         if self.desktop is not None:
@@ -2377,7 +2389,7 @@ class InteractionController:
             for name, image in room.img.items()
         }
         self.button_images = {}
-        for action in ("sit", "sleep", "shower", "toilet", "wash", "open", "research"):
+        for action in ("sit", "sleep", "shower", "toilet", "wash", "open", "research", "power", "work"):
             path = os.path.join("img", "ui", "button", f"btn_{action}.png")
             try:
                 image = pygame.image.load(path).convert_alpha()
@@ -2430,6 +2442,19 @@ class InteractionController:
                     return path
         return None
 
+    def _computer_seat(self):
+        """컴퓨터를 쓸 때 앉는 자리 (주택: 책상 의자 / 반지하·아파트: 식탁 의자)와 바라보는 방향"""
+        if HOUSE["key"] == "house":
+            return self.FURNITURE_ACTIONS["desk_chair"][1], "right"
+        return self.HOUSE_DESTINATIONS[HOUSE["key"]].get("sit", self.SEAT_POS), ("left" if HOUSE["key"] == "banjiha" else "right")
+
+    def _door_destination(self):
+        """현관문 아래 가운데 화면 좌표를 바닥 좌표로 바꾼 값 (가장 가까운 걸을 수 있는 곳으로 이동)"""
+        r = self.room.door_rect()
+        sum_xy = 2 * (r.bottom - 2 - OY) / TH
+        diff_xy = 2 * (r.centerx - OX) / TW
+        return ((sum_xy + diff_xy) / 2, (sum_xy - diff_xy) / 2)
+
     def _move_to(self, destination, action=None, facing=None):
         if action == "shower":
             path = self._nearest_path(self.shower_entry)
@@ -2477,13 +2502,20 @@ class InteractionController:
                     if action == "shop":
                         self.room.open_popup("shop")
                     elif action == "work":
-                        self.room.open_work()
+                        # 현관문 앞까지 걸어간 뒤 미니게임 선택 창을 연다
+                        if not self.room.show_person or not self._move_to(self._door_destination(), "work", "up"):
+                            self.room.open_work()
                     elif action == "research":
                         # 앉아 있는 중이면 그대로 연구 화면, 아니면 의자로 이동 후 연구.
                         if self.action == "desk_sit" or not self.room.show_person or self.room.pc_rect is None:
                             self.room.open_research()
                         elif not self._move_to(self.menu_destination, "research", "right"):
                             self.room.open_research()
+                    elif action == "power":
+                        # 컴퓨터 의자까지 걸어가 앉은 뒤 컴퓨터에 접속 (이미 앉아 있으면 바로 접속)
+                        seat, facing = self._computer_seat()
+                        if self.action in ("desk_sit", "sit") or not self.room.show_person or not self._move_to(seat, "computer", facing):
+                            self.room.open_computer_menu()
                     elif action == "open":
                         # 원래 냉장고 열기 메뉴에서만 음식 목록 접근.
                         # 캐릭터가 숨겨졌거나 길찾기가 실패해도 보유 음식 선택 가능.
@@ -2497,10 +2529,11 @@ class InteractionController:
                 return True
             self.menu_rect = None
 
-        if self.room.hit_computer(pos):
+        pc = self.room.hit_computer(pos)
+        if pc is not None:                                       # 컴퓨터를 누르면 전원 켜기 버튼부터 띄움
             self._clear_marker()
             self.last_floor_click = None
-            self.room.open_computer_menu(self.room.pc_rect)
+            self._open_menu(pc, (("전원 켜기", "power"),), (0, 0), "right")
             return True
         for name in self.INTERACTIVE_OBJECTS:
             if name in self.room.img and self._hit_image(name, pos):
@@ -2580,6 +2613,13 @@ class InteractionController:
                 elif self.action == "research":
                     self.action = "desk_sit"
                     self.room.open_research()
+                elif self.action == "computer":
+                    self.action = "desk_sit" if HOUSE["key"] == "house" else "sit"
+                    self.room.open_computer_menu()
+                elif self.action == "work":
+                    self.action = None
+                    person.idle(1.0)
+                    self.room.open_work()
             return True
 
         self.action_time += dt
@@ -2631,8 +2671,9 @@ class InteractionController:
         if spec is None:
             return False
         room = self.room
-        n, sec, ax, ay = MOTIONS[spec["motion"]]
-        spr = room.img_motion[(spec["motion"], int(self.action_time / sec) % n, spec["mirror"])]
+        motion = spec["motion"].replace("sit", "eat") if self.action == "eat" else spec["motion"]   # 식사 중에는 먹는 모션 이미지
+        n, sec, ax, ay = MOTIONS[motion]
+        spr = room.img_motion[(motion, int(self.action_time / sec) % n, spec["mirror"])]
         if spec["mirror"]:
             ax = spr.get_width() / SPR_SCALE - ax
         if spec["shadow"]:
@@ -2644,14 +2685,6 @@ class InteractionController:
         if self.action in ("sit", "eat", "desk_sit"):
             facing = "left" if spec["motion"] == "sit_left" else "right"
             draw_outfit(screen, room.progress.outfit, spr, origin, facing)
-        if self.action == "eat" and room.meal:
-            # 앉은 캐릭터의 손과 음식 한 입이 입 쪽으로 움직이는 도트 애니메이션.
-            direction = -1 if spec["motion"] == "sit_left" else 1
-            phase = (1-math.cos(self.action_time*math.tau/0.9))/2
-            hx = round(sx+direction*(13-5*phase)); hy = round(sy-29-20*phase)
-            pygame.draw.line(screen, (218,175,136), (round(sx+direction*5),round(sy-32)), (hx,hy), 4)
-            pygame.draw.rect(screen, (245,206,167), (hx-3,hy-3,6,6))
-            pygame.draw.rect(screen, FOOD_COLORS[room.meal], (hx-2,hy-6,5,4))
         if spec["back"]:                                      # 등받이만 캐릭터 위에 다시 그림 (등받이 앞 / 나머지 의자 뒤)
             name, side, ratio = spec["back"]
             im = room.img[name]
@@ -2676,7 +2709,7 @@ class InteractionController:
                     screen.blit(image, rect.topleft)
                     continue
                 hover = rect.collidepoint(mouse)
-                if action in ("research", "shop", "work"):
+                if action in ("research", "shop"):
                     pygame.draw.rect(screen, (42, 34, 38), rect.move(3, 3))
                     pygame.draw.rect(screen, (104, 75, 53), rect)
                     pygame.draw.rect(screen, (247, 217, 155) if hover else (218, 183, 120), rect.inflate(-6, -6))
@@ -2794,10 +2827,6 @@ def main():
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 if room.interactions.menu_rect and room.interactions.menu_rect.collidepoint(e.pos):
                     room.interactions.handle_click(e.pos)
-                elif room.pc_rect is None and room.computer_btn.collidepoint(e.pos):
-                    room.open_computer_menu(room.computer_btn)
-                elif room.furniture_rect.collidepoint(e.pos):
-                    room.open_popup("furniture")
                 elif not pygame.Rect(STATUS_RECT).inflate(10, 10).collidepoint(e.pos):
                     room.interactions.handle_click(e.pos)
         room.update(dt)
