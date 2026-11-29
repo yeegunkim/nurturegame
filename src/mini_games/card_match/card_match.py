@@ -9,7 +9,7 @@
 - 난이도: 스테이지가 올라갈수록 카드가 늘어남 (2x2 → 2x3 → 3x4 → 4x4 → 4x5 → 5x6 → 6x6).
           6x6 에 도달한 뒤에는 스테이지마다 제한시간이 줄어듦.
 - 종료:   시간이 다 되거나, 일시정지 메뉴/클리어 화면에서 그만하기를 누르면 게임 종료 창이 뜸 (홈 화면 버튼으로 나감). 점수에 비례해 상금 지급 (professor_save.json 의 "돈"에 누적, "보상배율" 적용)
-- 스테이지: 클리어하면 클리어 화면(그만하기 / 다음 버튼). 시작하면 바로 카드 앞면 공개 + 위 바 카운트다운(파란색, 카드가 많을수록 길게) → 다시 뒤집고 플레이
+- 스테이지: 클리어하면 카드 파도타기(왼쪽 아래 → 오른쪽 위) 후 클리어 화면(그만하기 / 다음 버튼). 시작하면 바로 카드 앞면 공개 + 위 바 카운트다운(파란색, 카드가 많을수록 길게) → 다시 뒤집고 플레이
 - 일시정지: 플레이 중 ESC → [그만하기] / [계속하기] 선택 (일시정지 중에는 시간이 흐르지 않음)
 - 오프닝: 게임 시작 전 오프닝 영상이 나오고, 오른쪽 위 [건너뛰기] 버튼(또는 ESC/Space/Enter)으로 언제든 넘길 수 있음.
           기본은 img 폴더 이미지로 만든 애니메이션. video/intro.mp4 를 넣고 opencv-python 이 설치되어 있으면 그 영상을 재생.
@@ -48,6 +48,7 @@ STAGE_BONUS = 50                    # 스테이지 클리어 보너스 (스테�
 
 SAVE_FILE = os.path.join("..", "..", "career", "professor_save.json")   # src/career/professor_save.json (메인 게임과 공유, 미니게임 폴더에는 따로 만들지 않음)
 BGM_VOLUME = 0.35                   # 배경음악 크기 (0.0 ~ 1.0).  파일: sound/bgm.wav (반복 재생)
+WAVE_HOP, WAVE_HOLD = 0.5, 0.35      # 클리어 파도타기: 카드 한 장이 튀어오르는 시간(초) / 끝난 뒤 클리어 창이 뜨기 전 멈춤(초)
 SFX_VOLUME = 0.6                    # 효과음 크기 (0.0 ~ 1.0)
 SFX_NAMES = ("click", "flip", "match", "combo", "miss", "clear", "over", "spill", "write", "tick", "sigh")   # sound/ 폴더의 wav 파일 이름
 VIDEO_FILE = "video/intro.mp4"      # 이 파일이 있고 opencv-python 이 있으면 오프닝으로 재생
@@ -362,6 +363,7 @@ class Card:
         self.up = False            # 앞면을 보이게 할지 (목표)
         self.matched = False
         self.flip = 0.0            # 0 = 뒷면, 1 = 앞면 (애니메이션 값)
+        self.wave_delay = 0.0      # 클리어 파도타기에서 튀어오르기 시작하는 시각(초)
 
     def update(self, dt):
         target = 1.0 if (self.up or self.matched) else 0.0
@@ -501,7 +503,7 @@ class Game:
             self.new_game()
 
     def end_game(self, quiet=False):
-        if self.state in ("preview", "play", "clear"):
+        if self.state in ("preview", "play", "clear", "wave"):
             self.paused = False
             if not quiet:
                 self.sfx("over")
@@ -515,6 +517,17 @@ class Game:
         self.stage_clear_bonus = self.stage * STAGE_BONUS
         self.sfx("clear")
         self.score += self.stage_time_bonus + self.stage_clear_bonus
+        rows, cols = grid_of(self.stage)                # 왼쪽 아래 → 오른쪽 위 순서로 카드가 차례로 튀어오름 (파도타기)
+        step = min(0.12, 0.7 / max(1, rows + cols - 2))
+        for i, c in enumerate(self.cards):
+            r, col = divmod(i, cols)
+            c.wave_delay = ((rows - 1 - r) + col) * step
+        self.wave_t = 0.0
+        self.wave_total = (rows + cols - 2) * step + WAVE_HOP + WAVE_HOLD
+        self.state = "wave"
+
+    def finish_wave(self):
+        """파도타기가 끝나면 클리어 창 (마지막 스테이지면 바로 게임 종료 창)"""
         self.state = "clear"
         if self.stage >= len(GRIDS):                    # 마지막(7) 스테이지까지 클리어하면 바로 게임 종료 창
             self.all_clear = True                       # 마지막 전구도 켜진 채로 종료 창 표시
@@ -534,6 +547,8 @@ class Game:
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and self.skip_rect.collidepoint(e.pos):
                 self.sfx("click")
                 self.finish_intro()
+            return True
+        if self.state == "wave":                        # 클리어 파도타기 중에는 입력 무시
             return True
         if self.paused:                                 # 일시정지 메뉴: 계속하기 / 홈 화면
             if e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE):
@@ -624,6 +639,10 @@ class Game:
                     c.up = False
                 self.sfx("flip")
                 self.state = "play"
+        elif self.state == "wave":
+            self.wave_t += dt
+            if self.wave_t >= self.wave_total:
+                self.finish_wave()
         elif self.state == "play":
             self.time_left -= dt
             if self.resolve:
@@ -672,6 +691,10 @@ class Game:
         w = max(2, int(r.w * sx))
         if w != r.w:
             img = pygame.transform.smoothscale(img, (w, r.h))
+        if self.state == "wave":                                   # 파도타기: 차례가 된 카드가 위로 튀었다 내려옴
+            p = (self.wave_t - c.wave_delay) / WAVE_HOP
+            if 0.0 <= p <= 1.0:
+                r = r.move(0, -int(math.sin(math.pi * p) * min(30, r.h * 0.25)))
         self.screen.blit(img, (r.centerx - w // 2, r.y))
         if c.matched:
             pygame.draw.rect(self.screen, (110, 225, 150), r, 4, border_radius=14)
@@ -682,7 +705,7 @@ class Game:
         s, L = self.screen, self.L
         s.blit(self.ui["hud"], (0, 0))
         total = len(GRIDS)                                  # 스테이지 진행률: 전구 (클리어한 스테이지만 불이 켜짐)
-        lit = min(self.stage if (self.state == "clear" or self.all_clear) else self.stage - 1, total)
+        lit = min(self.stage if (self.state in ("clear", "wave") or self.all_clear) else self.stage - 1, total)
         for i in range(total):
             s.blit(self.ui["bulb_on" if i < lit else "bulb_off"], (30 + i * 32, 20))
         if self.stage > total:                               # 마지막 격자 이후의 스테이지 수
