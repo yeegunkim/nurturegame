@@ -5,14 +5,15 @@
 - 실행:   pip install pygame   →   python card_match.py
 - 카드:   연구실 물건 18종 (책, 연구 노트, 서류, 책 더미, 노트북, 연필, 안경, USB, 서류 가방,
           계산기, 화분, 커피, 키보드, 스탠드 조명, 체크리스트, 손목시계, 마우스, USB 허브)
-- 규칙:   카드를 눌러 같은 그림 두 장을 찾으면 점수 + 콤보.  모두 맞추면 다음 스테이지.
+- 규칙:   카드를 눌러 같은 그림 두 장을 찾으면 점수 + 콤보.  모두 맞추면 다음 스테이지. 7스테이지까지 클리어하면 게임 종료.
 - 난이도: 스테이지가 올라갈수록 카드가 늘어남 (2x2 → 2x3 → 3x4 → 4x4 → 4x5 → 5x6 → 6x6).
           6x6 에 도달한 뒤에는 스테이지마다 제한시간이 줄어듦.
-- 종료:   시간이 다 되거나 ESC 를 누르면 게임 종료 → 점수에 비례해 상금 지급 (professor_save.json 의 "돈"에 누적, "보상배율" 적용)
+- 종료:   시간이 다 되거나, 일시정지 메뉴/클리어 화면에서 그만하기를 누르면 게임 종료 창이 뜸 (홈 화면 버튼으로 나감). 점수에 비례해 상금 지급 (professor_save.json 의 "돈"에 누적, "보상배율" 적용)
+- 스테이지: 클리어하면 클리어 화면(그만하기 / 다음 버튼). 시작하면 바로 카드 앞면 공개 + 위 바 카운트다운(파란색, 카드가 많을수록 길게) → 다시 뒤집고 플레이
+- 일시정지: 플레이 중 ESC → [그만하기] / [계속하기] 선택 (일시정지 중에는 시간이 흐르지 않음)
 - 오프닝: 게임 시작 전 오프닝 영상이 나오고, 오른쪽 위 [건너뛰기] 버튼(또는 ESC/Space/Enter)으로 언제든 넘길 수 있음.
           기본은 img 폴더 이미지로 만든 애니메이션. video/intro.mp4 를 넣고 opencv-python 이 설치되어 있으면 그 영상을 재생.
-- 이미지: 모든 그림은 img 폴더의 PNG 를 pygame.image.load("img/...") 로 불러옴 (아래 이미지 섹션 참고).
-          교수님 도트 이미지(18x34)는 img/professor/ 의 파일을 바꾸면 됨.
+- 이미지: 모든 그림은 이 파일과 같은 폴더의 img 폴더 PNG 를 load_img("폴더/파일.png") 로 불러옴 (아래 이미지 섹션 참고).
 """
 import json
 import math
@@ -36,7 +37,7 @@ FPS = 60
 GRIDS = [(2, 2), (2, 3), (3, 4), (4, 4), (4, 5), (5, 6), (6, 6)]   # 스테이지별 (행, 열). 마지막이 최대 6x6
 SEC_PER_PAIR, BASE_SEC = 6, 15      # 6x6 이전: 제한시간 = 짝 수 x 6초 + 15초
 TIME_STEP, MIN_TIME = 10, 45        # 6x6 이후: 스테이지마다 10초씩 감소, 최소 45초
-PREVIEW_BASE = 2.0                  # 시작할 때 카드를 미리 보여주는 시간(초). 스테이지가 오를수록 짧아짐
+PREVIEW_PER_CARD, PREVIEW_MIN = 0.25, 2   # 카드 앞면을 보여주는 카운트다운(초) = 카드 수 x 0.25 (올림), 최소 2초. 카드가 많을수록 길어짐
 
 MATCH_SCORE = 100                   # 짝 하나당 기본 점수
 COMBO_SCORE = 20                    # 연속으로 맞출 때마다 추가되는 점수
@@ -46,13 +47,12 @@ STAGE_BONUS = 50                    # 스테이지 클리어 보너스 (스테�
 # 기본 상금 = 점수 (1점 = 1원).  실제 상금 = 점수 x 보상배율
 
 SAVE_FILE = os.path.join("..", "..", "career", "professor_save.json")   # src/career/professor_save.json (메인 게임과 공유, 미니게임 폴더에는 따로 만들지 않음)
+BGM_VOLUME = 0.35                   # 배경음악 크기 (0.0 ~ 1.0).  파일: sound/bgm.wav (반복 재생)
+SFX_VOLUME = 0.6                    # 효과음 크기 (0.0 ~ 1.0)
+SFX_NAMES = ("click", "flip", "match", "combo", "miss", "clear", "over", "spill", "write", "tick", "sigh")   # sound/ 폴더의 wav 파일 이름
 VIDEO_FILE = "video/intro.mp4"      # 이 파일이 있고 opencv-python 이 있으면 오프닝으로 재생
 
-BG = (28, 34, 50)
-CREAM = (250, 246, 232)
-INK = (44, 52, 78)
-
-# 카드 그림 18종 (img/card/face_이름.png).  6x6 (36장) 은 18쌍이라 모든 그림이 한 쌍씩 나옴
+# 카드 그림 18종 (img/card/item_이름.png).  6x6 (36장) 은 18쌍이라 모든 그림이 한 쌍씩 나옴
 KINDS = ["book", "notebook", "document", "books", "laptop", "pen", "glasses", "usb",
          "briefcase", "calc", "plant", "coffee", "keyboard", "lamp", "clipboard", "watch",
          "mouse", "hub"]
@@ -61,14 +61,14 @@ KOREAN_FONTS = ["malgungothic", "applegothic", "applesdgothicneo", "nanumgothic"
                 "notosanscjkkr", "notosanskr", "notosanscjk", "notosanscjkkrregular",
                 "notosanscjksc", "droidsansfallback", "gulim", "dotum", "unifont"]
 KO = {
-    "title": "연구실 카드 맞추기", "start": "클릭 또는 Enter 로 시작",
-    "rule": "같은 그림 두 장을 찾아보세요!", "stage": "스테이지", "score": "점수", "time": "시간",
-    "combo": "콤보", "coins": "보유", "clear": "스테이지 클리어!", "bonus": "시간 보너스",
-    "stagebonus": "클리어 보너스", "next": "클릭하면 다음 스테이지", "over": "게임 종료",
-    "reached": "도달한 스테이지", "earned": "획득 상금", "total": "보유 금액", "mult": "보상배율",
-    "retry": "클릭 또는 R: 다시 하기   /   ESC: 종료", "hint": "ESC: 게임 끝내기",
-    "memo": "카드를 기억하세요!", "timeup": "시간 종료!", "ended": "게임을 끝냈어요",
-    "skip": "건너뛰기", "please": "부탁해요!",
+    "title": "연구실 카드 맞추기", "start": "시작",
+    "rule": "제한 시간 안에 모든 짝을 맞추세요!", "pts": "%d점",
+    "combo": "콤보", "over": "게임 종료", "clear": "스테이지 클리어", "bonus": "시간 보너스",
+    "stagebonus": "클리어 보너스", "next": "다음", "quit": "그만하기",
+    "reached": "도달한 스테이지", "earned": "보상", "total": "보유 금액",
+    "pause": "일시정지", "resume": "계속하기", "home": "홈 화면",
+    "how1": "1. 위치를 기억해요", "how2": "2. 카드를 뒤집어요", "how3": "3. 같은 그림을 찾아요",
+    "skip": "건너뛰기",
     "sub": ["늦은 저녁, 연구실. 교수님이 퇴근 전 마지막 작업을 하고 계세요.",
             "앗! 교수님이 실수로 서류 더미를 쏟아버렸어요!",
             "책, 연구 노트, 노트북, 계산기, 서류 가방, 화분... 전부 뒤죽박죽!",
@@ -76,14 +76,14 @@ KO = {
             "도와주세요! 같은 자료끼리 짝을 맞춰 정리하면 교수님이 퇴근하실 수 있어요."],
 }
 EN = {
-    "title": "Lab Card Match", "start": "Click or press Enter to start",
-    "rule": "Find two cards with the same picture!", "stage": "Stage", "score": "Score", "time": "Time",
-    "combo": "Combo", "coins": "Money", "clear": "Stage Clear!", "bonus": "Time bonus",
-    "stagebonus": "Clear bonus", "next": "Click for next stage", "over": "Game Over",
-    "reached": "Stage reached", "earned": "Prize", "total": "Money", "mult": "Multiplier",
-    "retry": "Click or R: retry   /   ESC: quit", "hint": "ESC: end game",
-    "memo": "Memorize the cards!", "timeup": "Time's up!", "ended": "You ended the game",
-    "skip": "Skip", "please": "Please help!",
+    "title": "Lab Card Match", "start": "Start",
+    "rule": "Match every pair before time runs out!", "pts": "%d pts",
+    "combo": "Combo", "over": "Game Over", "clear": "Stage Clear", "bonus": "Time bonus",
+    "stagebonus": "Clear bonus", "next": "Next", "quit": "Quit",
+    "reached": "Stage reached", "earned": "Reward", "total": "Money",
+    "pause": "Paused", "resume": "Resume", "home": "Home",
+    "how1": "1. Memorize", "how2": "2. Flip cards", "how3": "3. Find pairs",
+    "skip": "Skip",
     "sub": ["Late evening in the lab. The professor is finishing up before heading home.",
             "Oops! The professor accidentally knocked over the stack of documents!",
             "Books, lab notes, laptop, calculator, briefcase, a plant... a total mess!",
@@ -117,8 +117,8 @@ def stage_time(stage):
     return max(MIN_TIME, base - extra * TIME_STEP) if extra else base
 
 
-def preview_time(stage):
-    return max(0.8, PREVIEW_BASE - 0.1 * stage)
+def preview_time(card_count):
+    return max(PREVIEW_MIN, math.ceil(card_count * PREVIEW_PER_CARD))
 
 
 # ----------------------------------------------------------------------------
@@ -181,22 +181,27 @@ def won(n):
 
 # ----------------------------------------------------------------------------
 # 이미지 (이 파일과 같은 폴더의 img 폴더 안 PNG)
-#   img/card/       face_종류.png (앞면 18종), back.png (뒷면)
-#   img/intro/      room.png(연구실 배경), stack.png(서류 더미), page_0~2.png(서류),
-#                   item_종류.png(카드와 같은 18종 물건), bubble.png(말풍선)
-#   img/professor/  professor_방향_단계.png (방향: down/left/right/up, 단계: 0~2) + professor_shadow.png
-#   img/button/     skip.png, skip_hover.png
+#   img/card/       card_front.png (빈 앞면), card_back.png (뒷면), item_종류.png (그림 18종)
+#   img/intro/      scene_work/spill/mess/clock/help.png (오프닝 장면 5장)
+#   img/ui/         bg.png, hud.png, panel.png, bar_*.png, btn.png, btn_hover.png
 # ----------------------------------------------------------------------------
+IMG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "img")   # card_match.py 와 같은 폴더의 img
+
+
 def load_img(path):
-    return pygame.image.load(path).convert_alpha()
+    """IMG_DIR 아래의 이미지를 불러옴  예) load_img("card/back.png")"""
+    return pygame.image.load(os.path.join(IMG_DIR, path)).convert_alpha()
 
 
 def make_face(kind, size):
-    return pygame.transform.smoothscale(load_img("img/card/face_" + kind + ".png"), (size, size))
+    """카드 앞면 = card_front.png (빈 카드) 위에 item_종류.png (그림, 같은 240x240) 를 그대로 겹친 뒤 카드 크기로 줄임"""
+    face = load_img("card/card_front.png")
+    face.blit(load_img("card/item_" + kind + ".png"), (0, 0))
+    return pygame.transform.smoothscale(face, (size, size))
 
 
 def make_back(size):
-    return pygame.transform.smoothscale(load_img("img/card/back.png"), (size, size))
+    return pygame.transform.smoothscale(load_img("card/card_back.png"), (size, size))
 
 
 # ----------------------------------------------------------------------------
@@ -204,59 +209,23 @@ def make_back(size):
 # ----------------------------------------------------------------------------
 SCENE_STARTS = [0.0, 2.6, 5.8, 9.6, 13.4]      # 자막이 바뀌는 시각(초)
 INTRO_TOTAL = 17.6
-IOX, IOY = 70, -60                              # room.png 를 1100x720 으로 맞추며 생긴 이동량 (오프닝 물체 좌표에 더함)
-PROF_Y = 580                                    # 교수님 발 위치(세로)
-PROF_SCALE = 8                                  # 18x34 도트 이미지를 몇 배로 키워서 그릴지
-STACK_POS = (232 + IOX, 481 + IOY)                          # 서류 더미 그림 위치
-FACINGS = ("down", "left", "right", "up")       # 정면 / 왼쪽 / 오른쪽 / 뒷모습
-STEPS = (0, 1, 0, 2)                            # 걷기 순서: 서기 → 왼발 → 서기 → 오른발
-# 교수님 움직임: (시작 초, 끝 초, 시작 x, 끝 x, 보는 방향)  x 가 바뀌면 걷고, 같으면 서 있음
-PLAN = [
-    (0.0, 2.6, 395 + IOX, 395 + IOX, "left"),      # 책상에서 작업
-    (2.6, 5.8, 395 + IOX, 395 + IOX, "down"),      # 서류를 쏟고 깜짝 놀람
-    (5.8, 8.2, 395 + IOX, 650 + IOX, "right"),     # 어쩔 줄 몰라 서성임
-    (8.2, 9.6, 650 + IOX, 650 + IOX, "down"),
-    (9.6, 11.0, 650 + IOX, 500 + IOX, "left"),     # 벽시계 아래로 가서
-    (11.0, 13.4, 500 + IOX, 500 + IOX, "up"),      # 시계를 올려다봄 (뒷모습)
-    (13.4, 14.4, 500 + IOX, 450 + IOX, "left"),    # 플레이어 쪽으로 돌아옴
-    (14.4, 999.0, 450 + IOX, 450 + IOX, "down"),   # 정면을 보고 부탁
-]
-
-
-def load_professor():
-    """img/professor/professor_방향_단계.png (방향 4 x 걷기 3단계) 와 그림자를 불러와 PROF_SCALE 배로 키움"""
-    frames = {}
-    for f in FACINGS:
-        for st in range(3):
-            img = load_img("img/professor/professor_%s_%d.png" % (f, st))
-            frames[(f, st)] = pygame.transform.scale(
-                img, (img.get_width() * PROF_SCALE, img.get_height() * PROF_SCALE))
-    sh = load_img("img/professor/professor_shadow.png")
-    k = PROF_SCALE / 2.5
-    shadow = pygame.transform.smoothscale(sh, (round(sh.get_width() * k), round(sh.get_height() * k)))
-    return frames, shadow
 
 
 class AnimIntro:
-    """오프닝 애니메이션 (영상 파일이 없을 때 사용). 모든 그림은 img 폴더의 PNG"""
+    """썸네일 스타일의 다섯 장면으로 구성한 17.6초 오프닝."""
+
+    SCENES = ("work", "spill", "mess", "clock", "help")
 
     def __init__(self, game):
-        self.t, self.done, self.burst = 0.0, False, False
+        self.game = game
+        self.t = 0.0
         self.total = INTRO_TOTAL
-        self.room = load_img("img/intro/room.png")
-        self.stack = load_img("img/intro/stack.png")
-        self.bubble = load_img("img/intro/bubble.png")
-        self.prof, self.shadow = load_professor()
-        self.sweat = load_img("img/intro/sweat.png")
-        pages = [load_img("img/intro/page_%d.png" % i) for i in range(3)]
-        sources = [pages[i % 3] for i in range(10)] + [load_img("img/intro/item_" + k + ".png") for k in KINDS]
-        rnd = random.Random(11)
-        self.objs = []
-        for img in sources:
-            self.objs.append({"img": img, "x": rnd.uniform(205, 285) + IOX, "y": 490.0 + IOY,
-                              "vx": rnd.uniform(60, 520), "vy": rnd.uniform(-760, -260),
-                              "ang": rnd.uniform(0, 360), "va": rnd.uniform(-420, 420),
-                              "floor": rnd.uniform(572, 648) + IOY, "bounce": 2, "landed": False, "cache": None})
+        self.done = False
+        self.frames = [
+            pygame.transform.scale(load_img("intro/scene_" + name + ".png"), (W, H))
+            for name in self.SCENES
+        ]
+        self.transition = 0.32
 
     @property
     def progress(self):
@@ -266,94 +235,81 @@ class AnimIntro:
         pass
 
     def update(self, dt):
-        self.t += dt
-        if self.t >= SCENE_STARTS[1]:
-            self.burst = True
-        if self.burst:
-            for o in self.objs:
-                if o["landed"]:
-                    continue
-                o["vy"] += 1500 * dt
-                o["x"] += o["vx"] * dt
-                o["y"] += o["vy"] * dt
-                o["ang"] += o["va"] * dt
-                if o["y"] >= o["floor"] and o["vy"] > 0:
-                    o["y"] = o["floor"]
-                    if o["bounce"] > 0:
-                        o["bounce"] -= 1
-                        o["vy"] *= -0.32
-                        o["vx"] *= 0.55
-                        o["va"] *= 0.5
-                    else:
-                        o["landed"] = True
-        if self.t >= self.total:
-            self.done = True
+        before = self.t
+        self.t = min(self.total, self.t + max(0.0, dt))
+        if before == 0.0 and self.t > 0.0:
+            self.game.sfx("write")                      # 첫 장면(책상에서 작업) 필기 소리
+        if before < SCENE_STARTS[2] <= self.t:
+            self.game.sfx("sigh")                       # 서류가 널린 장면 한숨 소리
+        if before < SCENE_STARTS[4] <= self.t:
+            self.game.sfx("match")                      # 마지막 장면 카드 맞춤 소리
+        if before < SCENE_STARTS[3] <= self.t:
+            self.game.sfx("tick")                       # 벽시계를 올려다보는 장면 째깍 소리
+        if before < SCENE_STARTS[1] <= self.t:
+            self.game.sfx("spill")                      # 서류가 쏟아지는 장면 시작 때 종이 소리
+        self.done = self.t >= self.total
 
-    def prof_state(self):
-        """지금 시각의 교수님: (x, 보는 방향, 걷는 중인지)"""
-        t = self.t
-        for t0, t1, x0, x1, facing in PLAN:
-            if t < t1:
-                k = min(1.0, max(0.0, (t - t0) / (t1 - t0)))
-                return x0 + (x1 - x0) * k, facing, x0 != x1
-        return PLAN[-1][3], PLAN[-1][4], False
+    def scene_frame(self, index, elapsed):
+        start = SCENE_STARTS[index]
+        end = SCENE_STARTS[index + 1] if index + 1 < len(SCENE_STARTS) else self.total
+        progress = min(1.0, max(0.0, elapsed / (end - start)))
+        ease = progress * progress * (3.0 - 2.0 * progress)
+        zoom = 1.015 + 0.025 * ease
+        # Render the camera at 2x resolution so it can move in half-pixel steps.
+        # Filter scaling to prevent nearest-neighbor pixels from changing size abruptly.
+        camera_scale = 2
+        width = round(W * zoom * camera_scale)
+        height = round(H * zoom * camera_scale)
+        enlarged = pygame.transform.smoothscale(self.frames[index], (width, height))
+        x = -(width - W * camera_scale) // 2
+        y = -(height - H * camera_scale) // 2
+        if index == 1 and elapsed < 0.55:
+            strength = 1.0 - elapsed / 0.55
+            x += round(math.sin(elapsed * 66) * 5 * strength * camera_scale)
+            y += round(math.sin(elapsed * 48) * 3 * strength * camera_scale)
+        frame = pygame.Surface((W * camera_scale, H * camera_scale))
+        frame.blit(enlarged, (x, y))
+        return pygame.transform.smoothscale(frame, (W, H))
 
-    def draw_professor(self, s):
-        t = self.t
-        x, facing, moving = self.prof_state()
-        step = STEPS[int(t * 8) % 4] if moving else 0
-        img = self.prof[(facing, step)]
-        dx = dy = 0
-        if moving and step:
-            dy = -PROF_SCALE                                       # 걸을 때 살짝 통통
-        if t < SCENE_STARTS[1]:
-            dy = -round(abs(math.sin(t * 9)) * 4)                  # 작업 중 들썩임
-        elif t < SCENE_STARTS[1] + 0.8:                            # 서류를 쏟은 순간: 깜짝 점프
-            k = (t - SCENE_STARTS[1]) / 0.8
-            dy = -round(abs(math.sin(k * math.pi * 2)) * 60 * (1 - k))
-        if SCENE_STARTS[1] <= t < SCENE_STARTS[2]:                 # 당황해서 떨림
-            dx = round(math.sin(t * 40) * 5 * max(0.0, 1 - (t - SCENE_STARTS[1]) / 3.2))
-        if t >= PLAN[-1][0]:
-            dy = -round(abs(math.sin(t * 5)) * 14)                 # 부탁하며 통통
-        top = PROF_Y - img.get_height() + dy
-        sh = self.shadow
-        s.blit(sh, sh.get_rect(center=(x, PROF_Y - 4)))
-        s.blit(img, (x - img.get_width() // 2 + dx, top))
-        if SCENE_STARTS[1] <= t < SCENE_STARTS[2] or 8.2 <= t < 9.6 or 11.0 <= t < 13.4:   # 땀방울
-            s.blit(self.sweat, (x + 74 + dx, top + 20 + (t * 40) % 22))
-        return x, top
+    def draw_subtitle(self, game, index):
+        lines = []
+        current = ""
+        for word in game.L["sub"][index].split():
+            candidate = (current + " " + word).strip()
+            if current and game.f_m.size(candidate)[0] > W - 140:
+                lines.append(current)
+                current = word
+            else:
+                current = candidate
+        lines.append(current)
+        line_height = game.f_m.get_linesize()
+        height = line_height * len(lines) + 28
+        box = pygame.Surface((W - 80, height), pygame.SRCALPHA)
+        pygame.draw.rect(box, (35, 16, 10, 225), box.get_rect(), border_radius=7)
+        pygame.draw.rect(box, (181, 132, 67, 230), box.get_rect(), 1, border_radius=7)
+        top = H - height - 24
+        game.screen.blit(box, (40, top))
+        for row, line in enumerate(lines):
+            game.text(line, game.f_m, (255, 239, 210),
+                      center=(W // 2, top + 14 + line_height * row + line_height // 2))
 
     def draw(self, game):
-        s = game.screen
-        s.blit(self.room, (0, 0))
-        if not self.burst:
-            s.blit(self.stack, STACK_POS)
-        ents = [(PROF_Y, lambda: self.draw_professor(s))]
-        if self.burst:
-            for o in self.objs:
-                def drw(o=o):
-                    if o["landed"]:
-                        if o["cache"] is None:
-                            o["cache"] = pygame.transform.rotate(o["img"], o["ang"])
-                        img = o["cache"]
-                    else:
-                        img = pygame.transform.rotate(o["img"], o["ang"])
-                    s.blit(img, img.get_rect(center=(o["x"], o["y"])))
-                ents.append((o["y"], drw))
-        for _, fn in sorted(ents, key=lambda e: e[0]):
-            fn()
-        # 말풍선 + 자막
-        if self.t >= PLAN[-1][0] + 0.2:
-            bx, by = PLAN[-1][3] + 60, PROF_Y - 34 * PROF_SCALE - 70
-            s.blit(self.bubble, (bx, by))
-            game.text(game.L["please"], game.f_m, (60, 60, 80), center=(bx + 75, by + 25))
-        idx = max(i for i, st in enumerate(SCENE_STARTS) if self.t >= st)
-        game.subtitle(game.L["sub"][idx])
-        fade = min(1.0, self.t / 0.6, max(0.0, (self.total - self.t) / 0.6))
-        if fade < 1.0:
-            dim = pygame.Surface((W, H), pygame.SRCALPHA)
-            dim.fill((0, 0, 0, int(255 * (1 - fade))))
-            s.blit(dim, (0, 0))
+        index = max(i for i, start in enumerate(SCENE_STARTS) if self.t >= start)
+        elapsed = self.t - SCENE_STARTS[index]
+        frame = self.scene_frame(index, elapsed)
+        if index and elapsed < self.transition:
+            previous_duration = SCENE_STARTS[index] - SCENE_STARTS[index - 1]
+            previous = self.scene_frame(index - 1, previous_duration)
+            frame.set_alpha(round(255 * elapsed / self.transition))
+            previous.blit(frame, (0, 0))
+            frame = previous
+        game.screen.blit(frame, (0, 0))
+        self.draw_subtitle(game, index)
+        visibility = min(1.0, self.t / 0.5, max(0.0, (self.total - self.t) / 0.6))
+        if visibility < 1.0:
+            fade = pygame.Surface((W, H), pygame.SRCALPHA)
+            fade.fill((0, 0, 0, round(255 * (1.0 - visibility))))
+            game.screen.blit(fade, (0, 0))
 
 
 class VideoIntro:
@@ -429,15 +385,30 @@ class Game:
     def __init__(self, screen):
         self.screen = screen
         self.f_s, ok = load_font(18)
+        SND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sound")           # 효과음 (sound/이름.wav)
+        self.music_paused = False
+        self.sfx_data = {n: pygame.mixer.Sound(os.path.join(SND, n + ".wav")) for n in SFX_NAMES}
+        for snd in self.sfx_data.values():
+            snd.set_volume(SFX_VOLUME)
+        self.f_sb, _ = load_font(18, True)                  # 금액 표시용 굵은 글씨
         self.f_m, _ = load_font(24, True)
         self.f_l, _ = load_font(44, True)
         self.L = KO if ok else EN
         self.faces, self.backs = {}, {}
+        UI = "ui/"                       # 배경 / 창 패널 / 버튼 이미지
+        self.ui = {"bg": load_img(UI + "bg.png"), "hud": load_img(UI + "hud.png"),
+                   "bulb_on": load_img(UI + "bulb_on.png"), "bulb_off": load_img(UI + "bulb_off.png"),
+                   "coin": load_img(UI + "coin.png"), "howto": load_img(UI + "howto.png"), "combo": load_img(UI + "combo.png"),
+                   "panel_large": load_img(UI + "panel_large.png")}
+        for n in ("track", "green", "yellow", "red", "blue"):                  # 시간 / 카운트다운 바
+            self.ui["bar_" + n] = load_img(UI + "bar_%s.png" % n)
+        self.ui["panel"] = load_img(UI + "panel.png")      # 일시정지 / 스테이지 클리어 / 게임 종료 창 공통
+        self.ui["btn"] = load_img(UI + "btn.png")                  # 모든 버튼 공통 (일반 / 마우스 올림)
+        self.ui["btn_hover"] = load_img(UI + "btn_hover.png")
         self.state = "title"
+        self.paused = False                                 # ESC 일시정지 메뉴가 열려 있는지
         self.total_coins = load_coins()
-        self.skip_rect = pygame.Rect(W - 176, 16, 156, 46)
-        self.skip_img = load_img("img/button/skip.png")
-        self.skip_hover = load_img("img/button/skip_hover.png")
+        self.skip_rect = pygame.Rect(W - 250, 16, 230, 56)           # 건너뛰기 = 시작 버튼과 같은 버튼 이미지
         self.new_game(start=False)
         self.start_intro()
 
@@ -452,6 +423,10 @@ class Game:
         if self.intro is None:
             self.intro = AnimIntro(self)
         self.state = "intro"
+        pygame.mixer.music.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sound", "bgm.wav"))
+        pygame.mixer.music.set_volume(BGM_VOLUME)
+        pygame.mixer.music.play(-1)                     # 오프닝이 시작될 때부터 배경음악 반복 재생
+        self.music_paused = False
 
     def finish_intro(self):
         if self.intro:
@@ -459,38 +434,18 @@ class Game:
         self.state = "title"
         self.lock = 0.3
 
-    def subtitle(self, text):
-        s = self.screen
-        maxw = W - 160
-        words, lines, cur = text.split(" "), [], ""
-        for w in words:
-            test = (cur + " " + w).strip()
-            if not cur or self.f_m.render(test, True, (0, 0, 0)).get_width() <= maxw:
-                cur = test
-            else:
-                lines.append(cur)
-                cur = w
-        lines.append(cur)
-        h = 24 + 34 * len(lines)
-        panel = pygame.Surface((W - 100, h), pygame.SRCALPHA)
-        pygame.draw.rect(panel, (10, 14, 28, 190), panel.get_rect(), border_radius=14)
-        s.blit(panel, (50, H - h - 28))
-        for i, ln in enumerate(lines):
-            self.text(ln, self.f_m, (255, 255, 255), center=(W // 2, H - h - 28 + 12 + 17 + i * 34))
-
     def draw_skip(self):
         s = self.screen
-        hover = self.skip_rect.collidepoint(pygame.mouse.get_pos())
-        s.blit(self.skip_hover if hover else self.skip_img, self.skip_rect.topleft)
-        col = (20, 24, 40) if hover else (255, 255, 255)
-        self.text(self.L["skip"], self.f_m, col, center=(self.skip_rect.centerx - 14, self.skip_rect.centery))
+        self.draw_buttons({"skip": self.skip_rect}, {"skip": self.L["skip"]})
         bar = pygame.Rect(0, H - 6, int(W * self.intro.progress), 6)       # 진행 막대
         pygame.draw.rect(s, (255, 226, 140), bar)
 
     # ---------------- 진행 ----------------
     def new_game(self, start=True):
+        self.paused = False
         self.stage, self.score, self.combo = 1, 0, 0
-        self.earned, self.over_reason = 0, ""
+        self.all_clear = False                              # 마지막 스테이지까지 클리어했는지
+        self.earned = 0
         self.lock = 0.0
         if start:
             self.start_stage()
@@ -508,57 +463,130 @@ class Game:
         self.time_left = float(self.time_limit)
         self.up_cards, self.resolve = [], None
         self.combo = 0
-        self.preview_t = preview_time(self.stage)
         for c in self.cards:
-            c.up = True
-        self.state = "preview"
+            c.up = True                                                # 딜레이 없이 바로 앞면 공개
+        self.preview_total = float(preview_time(len(self.cards)))      # 카운트다운(초) = 카드 수에 비례
+        self.preview_t = self.preview_total
+        self.state = "preview"                                         # 카운트다운이 끝나면 다시 뒤집고 플레이
+
+    def sfx(self, name):
+        self.sfx_data[name].play()
+
+    def quit_game(self):
+        """그만하기: 지금까지의 점수를 상금으로 지급하고 게임 종료 창을 띄움"""
+        self.end_game()
+
+    def window(self):
+        """지금 화면에 떠 있는 창의 Rect 와 버튼 Rect 들 (그리기와 클릭 판정에 같이 사용)"""
+        if self.paused:
+            panel, names = pygame.Rect(0, 0, 560, 400), ("quit", "resume")      # 왼쪽 그만하기 / 오른쪽 계속하기
+        elif self.state == "over":
+            panel, names = pygame.Rect(0, 0, 560, 400), ("home",)
+        elif self.state == "title":
+            panel, names = pygame.Rect(0, 0, 820, 520), ("home", "start")      # 왼쪽 홈 화면 / 오른쪽 시작
+        elif self.state == "clear":
+            panel, names = pygame.Rect(0, 0, 560, 400), ("quit", "next")      # 왼쪽 그만하기 / 오른쪽 다음
+        else:
+            return None, {}
+        panel.center = (W // 2, H // 2)
+        w, gap = 230, 24
+        x0 = panel.centerx - (w * len(names) + gap * (len(names) - 1)) // 2
+        buttons = {n: pygame.Rect(x0 + i * (w + gap), panel.bottom - 88, w, 56) for i, n in enumerate(names)}
+        return panel, buttons
 
     def advance(self):
         if self.lock > 0:
             return
-        if self.state == "title" or self.state == "over":
+        if self.state == "title":
             self.new_game()
-        elif self.state == "clear":
-            self.stage += 1
-            self.start_stage()
 
-    def end_game(self, reason):
-        if self.state in ("preview", "play"):
+    def end_game(self, quiet=False):
+        if self.state in ("preview", "play", "clear"):
+            self.paused = False
+            if not quiet:
+                self.sfx("over")
             self.state = "over"
-            self.over_reason = reason
             self.earned, self.total_coins = add_coins(self.score)
             self.lock = 0.7
 
     def clear_stage(self):
+        """스테이지 클리어: 보너스를 점수에 더하고 클리어 화면 (그만하기 / 다음 선택)"""
         self.stage_time_bonus = int(self.time_left) * TIME_BONUS
         self.stage_clear_bonus = self.stage * STAGE_BONUS
+        self.sfx("clear")
         self.score += self.stage_time_bonus + self.stage_clear_bonus
         self.state = "clear"
-        self.lock = 0.6
+        if self.stage >= len(GRIDS):                    # 마지막(7) 스테이지까지 클리어하면 바로 게임 종료 창
+            self.all_clear = True                       # 마지막 전구도 켜진 채로 종료 창 표시
+            self.end_game(quiet=True)
 
     # ---------------- 입력 ----------------
     def handle(self, e):
+        keep = self._handle(e)
+        if keep is False:
+            pygame.mixer.music.stop()                   # 홈 화면으로 나가면 배경음악도 멈춤
+        return keep
+
+    def _handle(self, e):
         if self.state == "intro":                       # 오프닝 중: 건너뛰기 버튼 / ESC / Space / Enter
             if e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_SPACE, pygame.K_RETURN):
                 self.finish_intro()
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and self.skip_rect.collidepoint(e.pos):
+                self.sfx("click")
                 self.finish_intro()
+            return True
+        if self.paused:                                 # 일시정지 메뉴: 계속하기 / 홈 화면
+            if e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE):
+                self.sfx("click")
+                self.paused = False
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                _, buttons = self.window()
+                if buttons["resume"].collidepoint(e.pos):
+                    self.sfx("click")
+                    self.paused = False
+                elif buttons["quit"].collidepoint(e.pos):
+                    self.sfx("click")
+                    self.quit_game()
             return True
         if e.type == pygame.KEYDOWN:
             if e.key == pygame.K_ESCAPE:
-                if self.state in ("preview", "play"):
-                    self.end_game("ended")
+                if self.state == "clear":
+                    self.sfx("click")
+                    self.quit_game()                    # 스테이지 클리어 창 ESC: 그만하기
                     return True
-                return False
-            if e.key in (pygame.K_RETURN, pygame.K_SPACE):
-                self.advance()
-            elif e.key == pygame.K_r and self.state == "over":
+                if self.state in ("preview", "play"):
+                    self.sfx("click")
+                    self.paused = True                  # 플레이 중 ESC: 일시정지
+                    return True
+                return False                            # 타이틀 / 게임 종료 화면 ESC: 홈 화면
+            if e.key in (pygame.K_RETURN, pygame.K_SPACE) and self.state == "title":
+                self.sfx("click")
                 self.advance()
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-            if self.state in ("title", "clear", "over"):
-                self.advance()
+            if self.state == "title":
+                _, buttons = self.window()
+                if buttons["start"].collidepoint(e.pos):
+                    self.sfx("click")
+                    self.advance()
+                elif buttons["home"].collidepoint(e.pos):
+                    self.sfx("click")
+                    return False                        # 홈 화면으로 나감
+            elif self.state == "clear":
+                _, buttons = self.window()
+                if buttons["next"].collidepoint(e.pos):
+                    self.sfx("click")
+                    self.stage += 1
+                    self.start_stage()
+                elif buttons["quit"].collidepoint(e.pos):
+                    self.sfx("click")
+                    self.quit_game()
             elif self.state == "play":
                 self.click(e.pos)
+            elif self.state == "over":
+                _, buttons = self.window()
+                if buttons["home"].collidepoint(e.pos):
+                    self.sfx("click")
+                    return False
         return True
 
     def click(self, pos):
@@ -567,6 +595,7 @@ class Game:
         for c in self.cards:
             if c.rect.collidepoint(pos) and not c.up and not c.matched:
                 c.up = True
+                self.sfx("flip")
                 self.up_cards.append(c)
                 if len(self.up_cards) == 2:
                     same = self.up_cards[0].kind == self.up_cards[1].kind
@@ -581,6 +610,11 @@ class Game:
             if self.intro.done:
                 self.finish_intro()
             return
+        if self.state != "intro" and self.paused != self.music_paused:      # 일시정지 중에는 배경음악도 멈춤
+            self.music_paused = self.paused
+            (pygame.mixer.music.pause if self.paused else pygame.mixer.music.unpause)()
+        if self.paused:                                    # 일시정지 중에는 시간·카드 애니메이션이 멈춤
+            return
         for c in getattr(self, "cards", []):
             c.update(dt)
         if self.state == "preview":
@@ -588,6 +622,7 @@ class Game:
             if self.preview_t <= 0:
                 for c in self.cards:
                     c.up = False
+                self.sfx("flip")
                 self.state = "play"
         elif self.state == "play":
             self.time_left -= dt
@@ -598,7 +633,7 @@ class Game:
                     self.resolve = None
             if self.state == "play" and self.time_left <= 0:
                 self.time_left = 0.0
-                self.end_game("timeup")
+                self.end_game()
 
     def finish_pair(self, result):
         if result == "match":
@@ -607,8 +642,11 @@ class Game:
             for c in self.up_cards:
                 c.matched = True
             if all(c.matched for c in self.cards):
-                self.clear_stage()
+                self.clear_stage()                      # 마지막 짝은 클리어 효과음만
+            else:
+                self.sfx("combo" if self.combo >= 2 else "match")
         else:
+            self.sfx("miss")
             self.combo = 0
             for c in self.up_cards:
                 c.up = False
@@ -642,83 +680,113 @@ class Game:
 
     def draw_hud(self):
         s, L = self.screen, self.L
-        pygame.draw.rect(s, (40, 48, 70), (0, 0, W, 104))
-        rows, cols = grid_of(self.stage)
-        self.text("%s %d  (%dx%d)" % (L["stage"], self.stage, rows, cols), self.f_m, (255, 255, 255), topleft=(30, 14))
-        self.text("%s %d" % (L["score"], self.score), self.f_m, (255, 226, 140), midtop=(W // 2, 14))
-        self.text("%s %s" % (L["coins"], won(self.total_coins)), self.f_s, (255, 220, 120), topright=(W - 30, 18))
-        if self.combo >= 2:
-            self.text("%s x%d" % (L["combo"], self.combo), self.f_s, (255, 150, 170), topright=(W - 30, 44))
-        frac = max(0.0, self.time_left / self.time_limit)
+        s.blit(self.ui["hud"], (0, 0))
+        total = len(GRIDS)                                  # 스테이지 진행률: 전구 (클리어한 스테이지만 불이 켜짐)
+        lit = min(self.stage if (self.state == "clear" or self.all_clear) else self.stage - 1, total)
+        for i in range(total):
+            s.blit(self.ui["bulb_on" if i < lit else "bulb_off"], (30 + i * 32, 20))
+        if self.stage > total:                               # 마지막 격자 이후의 스테이지 수
+            self.text("+%d" % (self.stage - total), self.f_s, (255, 200, 120), midleft=(30 + total * 32 + 2, 33))
+        self.text(L["pts"] % self.score, self.f_m, (255, 226, 140), midtop=(W // 2, 14))
+        amount = self.f_sb.render(won(self.total_coins), True, (255, 220, 120))     # 보유 금액: 코인 아이콘 + 금액
+        arect = amount.get_rect(topright=(W - 30, 18))
+        s.blit(amount, arect)
+        coin = self.ui["coin"]
+        s.blit(coin, coin.get_rect(midright=(arect.left - 8, arect.centery)))
+        if self.combo >= 2:                                 # 콤보는 점수 바로 아래
+            badge = self.ui["combo"].get_rect(midtop=(W // 2, 43))              # 콤보 표시 이미지 + 글자
+            s.blit(self.ui["combo"], badge)
+            self.text("%s x%d" % (L["combo"], self.combo), self.f_sb, (255, 235, 225), center=(badge.x + 88, badge.centery))
+        if self.state == "preview":                         # 카드 공개 중: 같은 바가 카운트다운으로 줄어듦 (파란색)
+            frac = max(0.0, self.preview_t / self.preview_total)
+        else:
+            frac = max(0.0, self.time_left / self.time_limit)
         bar = pygame.Rect(30, 68, W - 60, 22)
-        pygame.draw.rect(s, (60, 68, 92), bar, border_radius=11)
-        fill = bar.copy()
-        fill.width = int(bar.width * frac)
-        if fill.width > 0:
-            col = (110, 200, 130) if frac > 0.4 else ((240, 200, 90) if frac > 0.2 else (235, 90, 90))
-            pygame.draw.rect(s, col, fill, border_radius=11)
-        label = L["memo"] if self.state == "preview" else "%s %.1f" % (L["time"], self.time_left)
-        self.text(label, self.f_s, (255, 255, 255), center=bar.center)
+        s.blit(self.ui["bar_track"], bar)                    # 바 틀 이미지
+        if self.state == "preview":
+            fill_img = self.ui["bar_blue"]                   # 카드 공개 카운트다운: 파란색
+        else:
+            fill_img = self.ui["bar_green" if frac > 0.4 else "bar_yellow" if frac > 0.2 else "bar_red"]
+        fw = int(fill_img.get_width() * frac)                # 남은 비율만큼 채움 이미지를 잘라서 그림
+        if fw > 0:
+            s.blit(fill_img, (bar.x + 4, bar.y + 4), pygame.Rect(0, 0, fw, fill_img.get_height()))
 
-    def overlay(self, title, lines, color=(255, 255, 255)):
-        s = self.screen
+    def draw_window(self, title, title_color, score, lines):
+        """결과 창: 제목 → 큰 점수 → 안내 줄들 → 버튼.  lines = [(글자, 글꼴, 색), ...]"""
+        s, L = self.screen, self.L
         dim = pygame.Surface((W, H), pygame.SRCALPHA)
         dim.fill((0, 0, 0, 165))
         s.blit(dim, (0, 0))
-        panel = pygame.Rect(0, 0, 560, 120 + 40 * len(lines) + 40)
-        panel.center = (W // 2, H // 2)
-        pygame.draw.rect(s, (36, 44, 66), panel, border_radius=18)
-        pygame.draw.rect(s, (130, 150, 210), panel, 3, border_radius=18)
-        self.text(title, self.f_l, color, center=(panel.centerx, panel.y + 58))
-        y = panel.y + 118
-        for txt, col in lines:
-            self.text(txt, self.f_m, col, center=(panel.centerx, y))
-            y += 40
+        panel, buttons = self.window()
+        s.blit(self.ui["panel"], panel)
+        steps = [38 if font is self.f_m else 30 for _, font, _ in lines]
+        last = 134 + sum(steps[:-1]) if lines else 70                        # 제목 중심 기준 마지막 줄 중심의 위치
+        half = 19 if lines and lines[-1][1] is self.f_m else 15
+        span = 22 + last + half                                              # 제목 윗면 ~ 마지막 줄 아랫면
+        area = buttons[next(iter(buttons))].y - panel.y                      # 버튼 위쪽 영역 높이
+        ty = panel.y + (area - span) // 2 + 22                               # 글자 덩어리를 그 영역 세로 가운데로
+        self.text(title, self.f_l, title_color, center=(panel.centerx, ty))
+        self.text(L["pts"] % score, self.f_l, (255, 226, 140), center=(panel.centerx, ty + 70))
+        y = ty + 134
+        for (txt, font, col), step in zip(lines, steps):
+            self.text(txt, font, col, center=(panel.centerx, y))
+            y += step
+        self.draw_buttons(buttons, {"home": L["home"], "quit": L["quit"], "next": L["next"]})
+
+    def draw_buttons(self, buttons, labels):
+        mouse = pygame.mouse.get_pos()
+        for name, rect in buttons.items():
+            hover = rect.collidepoint(mouse)
+            self.screen.blit(self.ui["btn_hover" if hover else "btn"], rect)
+            self.text(labels[name], self.f_m, (255, 255, 255), center=rect.center)
 
     def draw(self):
         s, L = self.screen, self.L
-        s.fill(BG)
+        s.blit(self.ui["bg"], (0, 0))
         if self.state == "intro":
             self.intro.draw(self)
             self.draw_skip()
             return
-        if self.state == "title":
-            self.text(L["title"], self.f_l, (255, 255, 255), center=(W // 2, 140))
-            # 예시 카드 6장
-            size, gap = 100, 18
-            x0 = (W - (6 * size + 5 * gap)) // 2
-            for i, k in enumerate(KINDS[::3][:6]):                  # 타이틀 예시 카드 (6장)
-                key = (k, size)
-                if key not in self.faces:
-                    self.faces[key] = make_face(k, size)
-                s.blit(self.faces[key], (x0 + i * (size + gap), 215))
-            self.text(L["rule"], self.f_m, (210, 220, 245), center=(W // 2, 350))
-            self.text(L["start"], self.f_m, (255, 226, 140), center=(W // 2, 420))
-            if self.total_coins:
-                self.text("%s %s   (%s x%g)" % (L["total"], won(self.total_coins), L["mult"], load_multiplier()), self.f_s, (255, 220, 120), center=(W // 2, 480))
+        if self.state == "title":                           # 소개 창: 제목 → 설명 그림(3단계) → 짧은 설명 → 홈 화면 / 시작
+            panel, buttons = self.window()
+            s.blit(self.ui["panel_large"], panel)
+            self.text(L["title"], self.f_l, (255, 255, 255), center=(panel.centerx, panel.y + 62))
+            ix = panel.centerx - self.ui["howto"].get_width() // 2
+            iy = panel.y + 104
+            s.blit(self.ui["howto"], (ix, iy))
+            for cx, key in ((130, "how1"), (380, "how2"), (630, "how3")):      # 그림 안 설명 칸 가운데
+                self.text(L[key], self.f_m, (255, 240, 205), center=(ix + cx, iy + 202))
+            self.text(L["rule"], self.f_m, (255, 255, 255), center=(panel.centerx, panel.y + 372))
+            self.draw_buttons(buttons, {"home": L["home"], "start": L["start"]})
             return
 
         self.draw_hud()
         mouse = pygame.mouse.get_pos()
         for c in self.cards:
-            hover = (self.state == "play" and not c.up and not c.matched and c.rect.collidepoint(mouse))
+            hover = (self.state == "play" and not self.paused and not c.up and not c.matched and c.rect.collidepoint(mouse))
             self.draw_card(c, hover)
-        if self.state == "play":
-            self.text(L["hint"], self.f_s, (150, 160, 190), bottomright=(W - 16, H - 6))
 
         if self.state == "clear":
-            self.overlay(L["clear"], [
-                ("%s  +%d" % (L["bonus"], self.stage_time_bonus), (170, 235, 190)),
-                ("%s  +%d" % (L["stagebonus"], self.stage_clear_bonus), (170, 235, 190)),
-                ("%s  %d" % (L["score"], self.score), (255, 226, 140)),
-                (L["next"], (210, 220, 245))], (150, 240, 170))
+            self.draw_window(L["clear"], (150, 240, 170), self.score, [
+                ("%s  +%d" % (L["stagebonus"], self.stage_clear_bonus), self.f_sb, (170, 235, 190)),
+                ("%s  +%d" % (L["bonus"], self.stage_time_bonus), self.f_sb, (170, 235, 190))])
         elif self.state == "over":
-            self.overlay(L["timeup"] if self.over_reason == "timeup" else L["ended"], [
-                ("%s  %d" % (L["reached"], self.stage), (210, 220, 245)),
-                ("%s  %d" % (L["score"], self.score), (255, 226, 140)),
-                ("%s  +%s" % (L["earned"], won(self.earned)), (255, 220, 120)),
-                ("%s  %s" % (L["total"], won(self.total_coins)), (255, 220, 120)),
-                (L["retry"], (170, 180, 205))], (255, 150, 150))
+            self.draw_window(L["over"], (255, 150, 150), self.score, [
+                ("%s  %d" % (L["reached"], self.stage), self.f_m, (210, 220, 245)),
+                ("%s  +%s" % (L["earned"], won(self.earned)), self.f_m, (255, 220, 120)),
+                ("%s  %s" % (L["total"], won(self.total_coins)), self.f_m, (255, 220, 120))])
+        if self.paused:
+            self.draw_pause()
+
+    def draw_pause(self):
+        s, L = self.screen, self.L
+        dim = pygame.Surface((W, H), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 175))
+        s.blit(dim, (0, 0))
+        panel, buttons = self.window()
+        s.blit(self.ui["panel"], panel)
+        self.text(L["pause"], self.f_l, (255, 255, 255), center=(panel.centerx, panel.y + (buttons["resume"].y - panel.y) // 2))
+        self.draw_buttons(buttons, {"resume": L["resume"], "quit": L["quit"]})
 
 
 def main():
@@ -733,6 +801,7 @@ def main():
         dt = min(clock.tick(FPS) / 1000.0, 0.05)
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
+                game.end_game()                       # 창을 닫아도 지금까지의 점수는 상금으로 지급
                 running = False
             elif not game.handle(e):
                 running = False
