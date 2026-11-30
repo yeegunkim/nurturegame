@@ -612,6 +612,12 @@ def play_minigame(screen, entry):
         game = mod.Game(gscreen)
         clock = pygame.time.Clock()
         running = True
+            # 게임 파일에 인트로(show_intro)가 있으면 main() 대신 여기서 먼저 재생
+        if getattr(mod, "INTRO_ENABLED", False) and hasattr(mod, "show_intro"):
+            if mod.show_intro(gscreen, game):          # GAME START 누름 → 본 게임 시작
+                game.start()
+            else:                                      # 인트로 중 ESC / 창 닫기 → 선택 창으로 복귀
+                running = False
         while running:
             dt = min(clock.tick(FPS) / 1000.0, 0.05)
             for e in pygame.event.get():

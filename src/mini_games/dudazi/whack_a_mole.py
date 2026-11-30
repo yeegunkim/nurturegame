@@ -803,6 +803,7 @@ class Game:
         if self.coin_disp < self.coins:
             self.coin_disp = min(self.coins, self.coin_disp + max(40 * dt, (self.coins - self.coin_disp) * 6 * dt))
         # 테마 전환 (부드럽게)
+    
         th = self.theme()
         for i in range(4):
             self.tint_cur[i] = lerp(self.tint_cur[i], th["tint"][i], min(1.0, dt * 2.5))
