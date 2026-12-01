@@ -65,6 +65,39 @@ def difficulty(level):
 
 
 # ──────────────────────────────────────────────────────────────
+#  [보상 수정] 구간 클리어 보상 = (10,000 + (레벨-1) × 5,000) × 직책 배율
+#  직책 배율은 professor_save.json 의 '보상배율' 값을 읽기만 합니다 (파일은 절대 수정하지 않음)
+# ──────────────────────────────────────────────────────────────
+PROFESSOR_SAVE_FILE = "professor_save.json"
+REWARD_BASE = 10000          # LEVEL 1 기본 보상
+REWARD_STEP = 5000           # 레벨이 1 오를 때마다 증가하는 금액
+
+
+def load_reward_multiplier():
+    """professor_save.json 에서 현재 직책의 보상 배율을 읽기 전용으로 가져옴.
+    파일이 없거나 깨졌거나 값이 올바르지 않으면 기본 직책(×1)을 돌려줌."""
+    import json
+    for folder in (BASE_DIR, os.path.dirname(BASE_DIR)):
+        path = os.path.join(folder, PROFESSOR_SAVE_FILE)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:      # 읽기 전용
+                mult = json.load(f).get("보상배율", 1)
+            if isinstance(mult, (int, float)) and not isinstance(mult, bool) and mult >= 1:
+                return int(mult)
+        except Exception:
+            pass
+        break
+    return 1
+
+
+def stage_reward(level_no, multiplier=1):
+    """level_no : 화면에 표시되는 레벨 번호 (LEVEL 1 → 1) = 기존 self.level + 1"""
+    return (REWARD_BASE + (level_no - 1) * REWARD_STEP) * multiplier
+
+
+# ──────────────────────────────────────────────────────────────
 #  유틸
 # ──────────────────────────────────────────────────────────────
 def clamp(x, a, b):
@@ -566,6 +599,7 @@ class Game:
     # ---- 상태 초기화
     def reset(self):
         self.level = 0
+        self.reward_mult = load_reward_multiplier()      # [보상 수정]
         self.hearts = MAX_HEARTS
         self.coins = 0
         self.coin_disp = 0.0
@@ -759,7 +793,7 @@ class Game:
         self.play("pop")
 
     def stage_clear(self):
-        reward = 20 * (self.level + 1)
+        reward = stage_reward(self.level + 1, self.reward_mult)      # [보상 수정]
         self.banner_reward = reward
         self.coins += reward
         self.level += 1
@@ -1036,7 +1070,7 @@ class Game:
         if self.combo >= 2:
             cs = 1.0 + 0.08 * math.sin(self.clock_t * 14)
             draw_text(surf, "COMBO x%d" % self.combo, 28, (W // 2 + 150, cy), (130, 255, 190), ow=2, scale=cs)
-        reward = 20 * (self.level + 1)
+        reward = stage_reward(self.level + 1, self.reward_mult)      # [보상 수정]
         draw_text(surf, "구간 클리어 보상", 22, (W - 150, cy), (170, 180, 200), anchor="midright", ow=2)
         draw_coin(surf, W - 128, cy, 12)
         draw_text(surf, "+%d" % reward, 26, (W - 24, cy), (255, 226, 110), anchor="midright", ow=2)
@@ -2160,6 +2194,19 @@ def main():
         pygame.display.flip()
     pygame.quit()
     sys.exit()
+
+
+# ══════════════════ [SOUND 추가] BGM / 효과음 / 음성 ══════════════════
+# 기존 코드는 수정하지 않고, sound_system.py 가 Game / IntroCutscene 의 메서드를 감싸서 소리만 얹습니다.
+# (sound_system.py 나 assets/sounds 파일이 없거나 오류가 나도 게임은 기존처럼 그대로 실행됩니다)
+try:
+    if BASE_DIR not in sys.path:
+        sys.path.insert(0, BASE_DIR)
+    import sound_system
+    sound_system.install(Game, IntroCutscene)
+except Exception as _snd_err:
+    print("[사운드 비활성]", _snd_err)
+# ══════════════════ [SOUND 추가 끝] ══════════════════
 
 
 if __name__ == "__main__":
