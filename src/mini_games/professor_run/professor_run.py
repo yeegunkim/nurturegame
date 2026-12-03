@@ -13,6 +13,8 @@ W, H = 1100, 720
 MINIGAME_DIR = Path(__file__).resolve().parent
 SOURCE_DIR = MINIGAME_DIR.parents[1]
 IMAGE_DIR = MINIGAME_DIR / "image"
+SOUND_DIR = MINIGAME_DIR / "sound"
+BGM_VOLUME = 0.25
 CHARACTER_DIR = SOURCE_DIR / "img" / "character"
 LEGACY_RECORD_PATH = MINIGAME_DIR / "professor_run_record.json"
 BEST_DODGED_KEY = "업무피하기최고기록"
@@ -96,10 +98,52 @@ def _professor_run_award(game):
         return None
 
 
+def _professor_run_audio(game):
+    game._professor_run_sounds = {}
+    game._professor_run_bgm_channel = None
+    game._professor_run_gameover_channel = None
+    try:
+        if not pygame.mixer.get_init():
+            pygame.mixer.init()
+    except pygame.error as exc:
+        print("[professor_run audio] %s" % exc, file=sys.stderr)
+        return
+    for name in ("bgm", "drop", "hit", "score", "start", "gameover", "out"):
+        try:
+            game._professor_run_sounds[name] = pygame.mixer.Sound(
+                str(SOUND_DIR / (name + ".wav")))
+        except (OSError, pygame.error) as exc:
+            print("[professor_run audio: %s] %s" % (name, exc), file=sys.stderr)
+
+
+def _professor_run_play(game, name):
+    sound = game._professor_run_sounds.get(name)
+    if sound is not None:
+        return sound.play(loops=-1 if name in ("bgm", "gameover") else 0)
+    return None
+
+
+def _professor_run_stop_bgm(game):
+    channel = game._professor_run_bgm_channel
+    if channel is not None:
+        channel.stop()
+    game._professor_run_bgm_channel = None
+
+
+def _professor_run_stop_gameover(game):
+    channel = game._professor_run_gameover_channel
+    if channel is not None:
+        channel.stop()
+    game._professor_run_gameover_channel = None
+
+
 def _professor_run_finish(game):
     if not game._professor_run_started or game._professor_run_over:
         return
     game._professor_run_over = True
+    _professor_run_stop_bgm(game)
+    if game._professor_run_lives <= 0:
+        game._professor_run_gameover_channel = _professor_run_play(game, "gameover")
     game._professor_run_record = max(game._professor_run_record, game._professor_run_dodged)
     game._professor_run_prize = _professor_run_award(game)
 
@@ -143,6 +187,7 @@ def _professor_run_assets(game):
     game._professor_run_intro_exit_rect = pygame.Rect(W // 2 - 170, 593, 340, 52)
     game._professor_run_restart_rect = pygame.Rect(118, 488, 220, 76)
     game._professor_run_end_rect = pygame.Rect(W - 338, 488, 220, 76)
+    _professor_run_audio(game)
     _professor_run_load_record(game)
     _professor_run_reset(game)
     game._professor_run_assets = True
@@ -165,22 +210,32 @@ def _professor_run_reset(game):
 
 
 def _professor_run_restart(game):
+    _professor_run_stop_gameover(game)
     _professor_run_reset(game)
     game._professor_run_started = True
     game._professor_run_last_tick = pygame.time.get_ticks()
+    _professor_run_play(game, "start")
+    if game._professor_run_bgm_channel is None:
+        game._professor_run_bgm_channel = _professor_run_play(game, "bgm")
+    if game._professor_run_bgm_channel is not None:
+        game._professor_run_bgm_channel.set_volume(BGM_VOLUME)
 
 
 def _professor_run_handle(game, event):
     if not game._professor_run_active or event.type == pygame.QUIT:
+        _professor_run_stop_bgm(game)
+        _professor_run_stop_gameover(game)
         return False
     if event.type == pygame.KEYDOWN:
         if event.key == pygame.K_ESCAPE:
             _professor_run_finish(game)
+            _professor_run_stop_bgm(game)
+            _professor_run_stop_gameover(game)
             game._professor_run_active = False
             return False
         if not game._professor_run_started:
             if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
-                game._professor_run_started = True
+                _professor_run_restart(game)
             return True
         if game._professor_run_over and event.key in (pygame.K_r, pygame.K_SPACE):
             _professor_run_restart(game)
@@ -188,10 +243,12 @@ def _professor_run_handle(game, event):
     if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
         if not game._professor_run_started:
             if game._professor_run_intro_exit_rect.collidepoint(event.pos):
+                _professor_run_stop_bgm(game)
+                game._professor_run_out_channel = _professor_run_play(game, "out")
                 game._professor_run_active = False
                 return False
             if game._professor_run_start_rect.collidepoint(event.pos):
-                game._professor_run_started = True
+                _professor_run_restart(game)
             return True
         if (not game._professor_run_over
                 and game.game_back_rect.collidepoint(event.pos)):
@@ -200,6 +257,8 @@ def _professor_run_handle(game, event):
             return False
         if game._professor_run_over:
             if game._professor_run_end_rect.collidepoint(event.pos):
+                _professor_run_stop_gameover(game)
+                game._professor_run_out_channel = _professor_run_play(game, "out")
                 game._professor_run_active = False
                 return False
             if game._professor_run_restart_rect.collidepoint(event.pos):
@@ -373,6 +432,7 @@ def _professor_run_draw(game):
             x = random.uniform(75, W - 75)
             speed = random.uniform(280, 320) + difficulty * 120
             game._professor_run_items.append([image, x, -size, size, speed])
+            _professor_run_play(game, "drop")
             if game._professor_run_hazard_batch:
                 game._professor_run_spawn = max(
                     0.12, random.uniform(0.25, 0.4) - difficulty * 0.01)
@@ -388,6 +448,7 @@ def _professor_run_draw(game):
             hazard_rect = pygame.Rect(int(item[1] - item[3] / 2), int(item[2]),
                                       item[3], item[3])
             if not game._professor_run_over and hazard_rect.colliderect(player_rect):
+                _professor_run_play(game, "hit")
                 game._professor_run_lives -= 1
                 if game._professor_run_lives <= 0:
                     _professor_run_finish(game)
@@ -395,6 +456,8 @@ def _professor_run_draw(game):
                 remaining.append(item)
             elif not game._professor_run_over:
                 game._professor_run_dodged += 1
+                if game._professor_run_dodged % 10 == 0:
+                    _professor_run_play(game, "score")
         game._professor_run_items = remaining
 
     screen = game.screen
@@ -511,9 +574,11 @@ class Game:
         self.f_m = _professor_run_font(28)
         self.f_l = _professor_run_font(34)
         self.game_back_rect = pygame.Rect(W - 130, 66, 112, 42)
+        self._professor_run_out_channel = None
         self._professor_run_frame_dt = 0.0
         _professor_run_assets(self)
         self._professor_run_active = True
+        self._professor_run_bgm_channel = _professor_run_play(self, "bgm")
 
     def handle(self, event):
         return _professor_run_handle(self, event)
@@ -547,6 +612,9 @@ def main():
         game.update(dt)
         game.draw()
         pygame.display.flip()
+    channel = game._professor_run_out_channel
+    while channel is not None and channel.get_busy():
+        pygame.time.wait(10)
     pygame.quit()
 
 
