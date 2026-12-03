@@ -97,6 +97,35 @@ def stage_reward(level_no, multiplier=1):
     return (REWARD_BASE + (level_no - 1) * REWARD_STEP) * multiplier
 
 
+def deposit_coins(amount):
+    """번 코인을 professor_save.json 의 '돈' 에 더해서 저장 (다른 항목은 그대로 보존).
+    성공하면 True. 파일이 없거나 쓰기에 실패하면 게임은 멈추지 않고 False."""
+    import json
+    if amount <= 0:
+        return True
+    for folder in (BASE_DIR, os.path.dirname(BASE_DIR)):
+        path = os.path.join(folder, PROFESSOR_SAVE_FILE)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            money = data.get("돈", 0)
+            if not isinstance(money, (int, float)) or isinstance(money, bool):
+                money = 0
+            data["돈"] = int(money) + int(amount)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:     # 원본과 같은 줄바꿈/들여쓰기 유지
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)                                            # 저장 도중 끊겨도 파일이 깨지지 않게 교체 방식
+            return True
+        except Exception as e:
+            print("[코인 저장 실패]", e)
+            return False
+    print("[코인 저장 실패] %s 를 찾지 못했습니다." % PROFESSOR_SAVE_FILE)
+    return False
+
+
 # ──────────────────────────────────────────────────────────────
 #  유틸
 # ──────────────────────────────────────────────────────────────
@@ -601,7 +630,9 @@ class Game:
         self.level = 0
         self.reward_mult = load_reward_multiplier()      # [보상 수정]
         self.hearts = MAX_HEARTS
+        self.total_coins = getattr(self, "total_coins", 0) + getattr(self, "coins", 0)      # [코인 전달] 지난 판까지 번 코인 누적
         self.coins = 0
+        self.deposited = 0                                   # [코인 전달] 이번 판에서 JSON 에 이미 넣은 코인
         self.coin_disp = 0.0
         self.score = 0
         self.combo = 0
@@ -796,6 +827,8 @@ class Game:
         reward = stage_reward(self.level + 1, self.reward_mult)      # [보상 수정]
         self.banner_reward = reward
         self.coins += reward
+        if deposit_coins(self.coins - self.deposited):      # [코인 전달] professor_save.json 의 '돈' 에 반영
+            self.deposited = self.coins
         self.level += 1
         self.best_level = max(self.best_level, self.level)
         self.hearts = MAX_HEARTS
@@ -2182,6 +2215,8 @@ def main():
     if INTRO_ENABLED:
         if not show_intro(screen, game):      # 창 닫기 / ESC → 종료
             pygame.quit()
+            if __name__ != "__main__":        # [코인 전달] 메인에서 불러 쓴 경우 메인을 같이 끄지 않고 0 을 돌려줌
+                return 0
             sys.exit()
         game.start()                          # 기존 시작 함수 그대로 호출 (READY? → START!! → 게임)
     # ───── [INTRO 추가 끝] ─────
@@ -2192,8 +2227,14 @@ def main():
         game.update(dt)
         game.draw()
         pygame.display.flip()
+    # ───── [코인 전달] 이번에 번 코인 합계를 메인으로 넘김 (JSON 은 건드리지 않음) ─────
+    total = int(game.total_coins + game.coins)
+    print("[DUDAZI_RESULT] coins=%d" % total)      # 별도 프로그램으로 실행된 경우: 이 줄을 읽으면 됨
     pygame.quit()
+    if __name__ != "__main__":                      # 메인에서 import 해서 main() 을 부른 경우: 값으로 돌려줌 (sys.exit 로 메인이 꺼지지 않음)
+        return total
     sys.exit()
+    # ───── [코인 전달 끝] ─────
 
 
 # ══════════════════ [SOUND 추가] BGM / 효과음 / 음성 ══════════════════
