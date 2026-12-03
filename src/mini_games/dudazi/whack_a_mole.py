@@ -68,16 +68,17 @@ def difficulty(level):
 #  [보상 수정] 구간 클리어 보상 = (10,000 + (레벨-1) × 5,000) × 직책 배율
 #  직책 배율은 professor_save.json 의 '보상배율' 값을 읽기만 합니다 (파일은 절대 수정하지 않음)
 # ──────────────────────────────────────────────────────────────
-PROFESSOR_SAVE_DIR = r"C:\Users\ijdcn\Desktop\nurturegame\src\career"
+PROFESSOR_SAVE_DIR = r"C:\Users\ijdcn\Desktop\nurturegame\src\career"      # professor_save.json 이 있는 폴더
 PROFESSOR_SAVE_FILE = "professor_save.json"
-REWARD_BASE = 10000
-REWARD_STEP = 5000
+REWARD_BASE = 10000          # LEVEL 1 기본 보상
+REWARD_STEP = 5000           # 레벨이 1 오를 때마다 증가하는 금액
+
 
 def load_reward_multiplier():
     """professor_save.json 에서 현재 직책의 보상 배율을 읽기 전용으로 가져옴.
     파일이 없거나 깨졌거나 값이 올바르지 않으면 기본 직책(×1)을 돌려줌."""
     import json
-    for folder in (BASE_DIR, os.path.dirname(BASE_DIR)):
+    for folder in (PROFESSOR_SAVE_DIR, BASE_DIR, os.path.dirname(BASE_DIR)):      # 지정 폴더 우선, 없으면 게임 폴더
         path = os.path.join(folder, PROFESSOR_SAVE_FILE)
         if not os.path.isfile(path):
             continue
@@ -103,7 +104,7 @@ def deposit_coins(amount):
     import json
     if amount <= 0:
         return True
-    for folder in (BASE_DIR, os.path.dirname(BASE_DIR)):
+    for folder in (PROFESSOR_SAVE_DIR, BASE_DIR, os.path.dirname(BASE_DIR)):      # 지정 폴더 우선, 없으면 게임 폴더
         path = os.path.join(folder, PROFESSOR_SAVE_FILE)
         if not os.path.isfile(path):
             continue
