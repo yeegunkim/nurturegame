@@ -22,7 +22,7 @@ import sys
 
 import pygame
 
-try:                                   # 영상 재생용 (없어도 게임은 동작: 기본 애니메이션 오프닝 사용)
+try:                                   # 오프닝 영상 재생용
     import cv2
 except Exception:
     cv2 = None
@@ -33,16 +33,17 @@ except Exception:
 W, H = 1100, 720                  # MyLittleProfessor 와 같은 해상도
 FPS = 60
 
-GRIDS = [(2, 2), (2, 3), (3, 4), (4, 4), (4, 5), (5, 6)]   # 스테이지별 (행, 열). 마지막 스테이지를 클리어하면 게임 종료
+GRIDS = [(2, 2), (2, 3), (3, 4), (4, 4), (4, 5), (5, 6)]   # 스테이지 (행, 열) / 순서대로 스테이지 1 ~ 6
 SEC_PER_PAIR, BASE_SEC = 6, 15      # 제한시간 = 짝 수 x 6초 + 15초
 PREVIEW_PER_CARD, PREVIEW_MIN = 0.25, 2   # 카드 앞면 공개(카운트다운) 시간(초) = 카드 수 x 0.25 (올림), 최소 2초
 
-MATCH_SCORE = 100                   # 짝 하나당 기본 점수
-COMBO_SCORE = 20                    # 연속으로 맞출 때마다 추가되는 점수
-COMBO_MAX = 5                       # 콤보 보너스는 최대 +100 (20 x 5) 까지만
+MATCH_SCORE = 100                   # 기본 점수
+COMBO_SCORE = 20                    # 콤보 점수
+COMBO_MAX = 5                       # 콤보 점수 최대 20 x 5 (100)
 TIME_BONUS = 5                      # 스테이지 클리어 시 남은 시간 1초당 점수
 STAGE_BONUS = 50                    # 스테이지 클리어 보너스 (스테이지 x 50)
-# 기본 상금 = 점수 (1점 = 1원).  실제 상금 = 점수 x 보상배율
+# 기본 상금 = 점수 (1점 = 1원)
+# 실제 상금 = 점수 x 보상배율
 
 WAVE_HOP, WAVE_HOLD = 0.5, 0.35     # 클리어 파도타기: 카드 한 장이 튀어오르는 시간(초) / 끝난 뒤 클리어 창이 뜨기 전 멈춤(초)
 
@@ -64,35 +65,33 @@ KINDS = ["book", "notebook", "document", "books", "laptop", "pen", "glasses", "u
 KOREAN_FONTS = ["malgungothic", "applegothic", "applesdgothicneo", "nanumgothic", "nanumbarungothic",
                 "notosanscjkkr", "notosanskr", "notosanscjk", "notosanscjkkrregular",
                 "notosanscjksc", "droidsansfallback", "gulim", "dotum", "unifont"]
-KO = {
-    "title": "연구실 카드 맞추기", "start": "시작",
-    "rule": "제한 시간 안에 모든 짝을 맞추세요!", "pts": "%d점",
-    "combo": "콤보", "over": "게임 종료", "clear": "스테이지 클리어", "bonus": "시간 보너스",
-    "stagebonus": "클리어 보너스", "next": "다음", "quit": "그만하기",
-    "reached": "도달한 스테이지", "earned": "보상", "total": "보유 금액",
-    "pause": "일시정지", "resume": "계속하기", "home": "홈 화면",
-    "how1": "1. 위치를 기억해요", "how2": "2. 카드를 뒤집어요", "how3": "3. 같은 그림을 찾아요",
+TEXT = {
+    "title": "연구실 카드 맞추기",
+    "start": "시작",
+    "rule": "제한 시간 안에 모든 짝을 맞추세요!",
+    "pts": "%d점",
+    "combo": "콤보",
+    "over": "게임 종료",
+    "clear": "스테이지 클리어",
+    "bonus": "시간 보너스",
+    "stagebonus": "클리어 보너스",
+    "next": "다음",
+    "quit": "그만하기",
+    "reached": "도달한 스테이지",
+    "earned": "보상",
+    "total": "보유 금액",
+    "pause": "일시정지",
+    "resume": "계속하기",
+    "home": "홈 화면",
+    "howtodo1": "1. 위치 기억하기",
+    "howtodo2": "2. 카드 뒤집기",
+    "howtodo3": "3. 같은 그림 찾기",
     "skip": "건너뛰기",
-    "sub": ["늦은 저녁, 연구실. 교수님이 퇴근 전 마지막 작업을 하고 계세요.",
-            "앗! 교수님이 실수로 서류 더미를 쏟아버렸어요!",
-            "책, 연구 노트, 노트북, 계산기, 서류 가방, 화분... 전부 뒤죽박죽!",
-            "다 정리해야 퇴근할 수 있는데... 벌써 6시가 넘었어요.",
-            "도와주세요! 같은 자료끼리 짝을 맞춰 정리하면 교수님이 퇴근하실 수 있어요."],
-}
-EN = {
-    "title": "Lab Card Match", "start": "Start",
-    "rule": "Match every pair before time runs out!", "pts": "%d pts",
-    "combo": "Combo", "over": "Game Over", "clear": "Stage Clear", "bonus": "Time bonus",
-    "stagebonus": "Clear bonus", "next": "Next", "quit": "Quit",
-    "reached": "Stage reached", "earned": "Reward", "total": "Money",
-    "pause": "Paused", "resume": "Resume", "home": "Home",
-    "how1": "1. Memorize", "how2": "2. Flip cards", "how3": "3. Find pairs",
-    "skip": "Skip",
-    "sub": ["Late evening in the lab. The professor is finishing up before heading home.",
-            "Oops! The professor accidentally knocked over the stack of documents!",
-            "Books, lab notes, laptop, calculator, briefcase, a plant... a total mess!",
-            "Everything must be sorted before going home... it's already past 6 PM.",
-            "Please help! Match the same items to tidy up so the professor can go home."],
+    "sub": ["늦은 저녁 연구실, 교수님이 오늘의 마지막 작업을 하고 계세요.",
+            "앗! 교수님이 실수로 서류 더미를 쏟아버리셨어요!",
+            "\"어느 게 어느 건지 모르겠네...\" 교수님이 한숨을 쉬세요.",
+            "시계는 벌써 6시를 지나고 있어요. 이대로는 퇴근이 어렵겠어요.",
+            "같은 자료끼리 짝을 맞춰 정리하고 교수님이 퇴근하실 수 있도록 도와주세요!"],
 }
 
 
@@ -101,26 +100,30 @@ def load_font(size, bold=False):
         path = pygame.font.match_font(name, bold=bold)
         if path:
             try:
-                return pygame.font.Font(path, size), True
+                return pygame.font.Font(path, size)
             except Exception:
                 pass
-    return pygame.font.Font(None, size + 6), False
+    return pygame.font.Font(None, size + 6)
 
 
 # ----------------------------------------------------------------------------
 # 난이도 계산
 # ----------------------------------------------------------------------------
 def grid_of(stage):
-    return GRIDS[min(stage, len(GRIDS)) - 1]
+    return GRIDS[stage-1]  #stage 1 -> GRIDS[0], stage 2 -> GRIDS[1], ... 
 
 
 def stage_time(stage):
-    rows, cols = grid_of(stage)
-    return rows * cols // 2 * SEC_PER_PAIR + BASE_SEC
+    rows, cols = grid_of(stage)     #행, 열 저장
+    card_count = rows * cols            #카드 수
+
+    seconds = (card_count // 2) * SEC_PER_PAIR + BASE_SEC  #제한시간 계산 = 짝 수 x SEC_PER_PAIR + BASE_SEC
+    return seconds
 
 
 def preview_time(card_count):
-    return max(PREVIEW_MIN, math.ceil(card_count * PREVIEW_PER_CARD))
+    seconds = math.ceil(card_count * PREVIEW_PER_CARD)  #math.ceil: 소수점 올림 / seconds = 카드 수 x PREVIEW_PER_CARD 를 올림
+    return max(seconds, PREVIEW_MIN)   #seconds가 PREVIEW_MIN인 2 보다 작으면 PREVIEW_MIN 반환, 크면 seconds 그대로 반환
 
 
 # ----------------------------------------------------------------------------
@@ -140,45 +143,43 @@ def read_save():
 
 
 def load_coins():
-    """보유 금액 ("돈")"""
-    try:
-        return int(read_save().get("돈", 0))
+    try:       
+        return int(read_save().get("돈", 0))    #.get("돈", 0)에서 0은 딕셔너리에 "돈" 항목이 없을 때 돌려주는 값
+                                                #read_save()에서 "돈" 항목 가져오기, 없으면 0 반환/정수로 변환하여 반환
     except Exception:
-        return 0
-
+        return 0                                #이상한 값이 들어있을 경우 0 반환하여 오류 예방
+    
 
 def load_multiplier():
-    """상금 배율 ("보상배율"). 없거나 잘못된 값이면 1"""
     try:
-        m = float(read_save().get("보상배율", 1))
-        return m if m > 0 else 1.0
+        mul = int(read_save().get("보상배율", 1))  #저장 파일에서 "보상배율" 가져오기, 없으면 1 반환
+        return mul
     except Exception:
-        return 1.0
+        mul = 1  #이상한 값이 들어있을 경우 1 반환
+        return mul
 
 
 def add_coins(base):
-    """기본 상금(점수) x 보상배율 을 "돈"에 더하고 "누적상금", "미니게임횟수"도 갱신.
-    다른 항목(직책, 멘탈, 기록 등)은 그대로 둠.  (실제 지급액, 새 보유 금액) 반환"""
-    data = read_save()
-    if not os.path.exists(save_path()):                 # 저장 파일이 없으면 새로 만들지 않음
+    if not os.path.exists(save_path()):
         print("[저장 파일 없음]", save_path(), file=sys.stderr)
         return 0, 0
-    prize = int(round(base * load_multiplier()))
+    prize = int(round(base * load_multiplier()))        #prize와 data가 밖에 있어야 try와 except가 prize,data를 읽을 수 있다.
+    data = read_save()
     try:
-        total = int(data.get("돈", 0)) + prize
+        total = data.get("돈", 0) + prize
         data["돈"] = total
-        data["누적상금"] = int(data.get("누적상금", 0)) + prize
-        data["미니게임횟수"] = int(data.get("미니게임횟수", 0)) + 1
-        with open(save_path(), "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception as exc:
-        print("[저장 실패]", exc, file=sys.stderr)
-        total = load_coins()
+        data["누적상금"] = data.get("누적상금", 0) + prize
+        data["미니게임횟수"] = data.get("미니게임횟수", 0) + 1
+        with open(save_path(), "w", encoding="utf-8") as f:     #encoding="utf-8"은 한글 깨짐 방지  #ai코딩
+            json.dump(data, f, ensure_ascii=False, indent=2)                                        #ai코딩
+
+    except Exception as error: 
+            print("[저장 실패]", error, file=sys.stderr)        #file=sys.stderr -> 에러 메시지용 통로
     return prize, total
 
 
 def won(n):
-    return "{:,}원".format(int(n))
+    return f"{n:,}원"
 
 
 # ----------------------------------------------------------------------------
@@ -352,41 +353,60 @@ class VideoIntro:
 
 class Card:
     def __init__(self, kind, rect):
-        self.kind, self.rect = kind, rect
-        self.up = False            # 앞면을 보이게 할지 (목표)
-        self.matched = False
-        self.flip = 0.0            # 0 = 뒷면, 1 = 앞면 (애니메이션 값)
-        self.wave_delay = 0.0      # 파도타기에서 튀어오르기 시작하는 시각(초)
+        self.kind = kind
+        self.rect = rect
 
-    def update(self, dt):
-        target = 1.0 if (self.up or self.matched) else 0.0
-        if self.flip < target:
-            self.flip = min(target, self.flip + dt * 6)
-        elif self.flip > target:
-            self.flip = max(target, self.flip - dt * 6)
+        self.up = False
+        self.matched = False
+        self.flip = 0.0         # 0 = 뒷면, 1 = 앞면
+        self.wave_delay = 0.0   # 파도타기 시작 후 이 카드가 움직이기까지 기다리는 시간(초)
+
+    def update(self, seconds):                          #카드 뒤집힘 애니메이션
+        if self.up or self.matched:                     #target은 목표하는 값. target 0.0이면 뒷면, 1.0이면 앞면
+            target = 1.0
+        else:
+            target = 0.0
+        step = seconds * 6
+
+        if self.flip < target:                          #flip이 target보다 작으면 flip 증가
+            self.flip = min(self.flip + step, target)   #flip + step이 target보다 크면 target으로 고정
+        else:                                           #flip이 target보다 크면 flip 감소
+            self.flip = max(self.flip - step, target)   #flip - step이 target보다 작으면 target으로 고정
 
 
 def layout(rows, cols):
-    area = pygame.Rect(30, 112, W - 60, H - 112 - 30)
-    gap = 10
-    size = min((area.w - gap * (cols - 1)) // cols, (area.h - gap * (rows - 1)) // rows, 130)
-    gw, gh = cols * size + gap * (cols - 1), rows * size + gap * (rows - 1)
-    x0, y0 = area.x + (area.w - gw) // 2, area.y + (area.h - gh) // 2
-    return [pygame.Rect(x0 + c * (size + gap), y0 + r * (size + gap), size, size)
-            for r in range(rows) for c in range(cols)]
+    gap = 10    #카드 사이의 간격 설정
+    area = pygame.Rect(30, 112, W - 60, H - 30 - 112)   #카드가 들어갈 영역 설정 (x,y,너비,높이)
+
+    max_w = (area.width - gap * (cols - 1)) // cols   #가로 최대 크기 계산
+    max_h = (area.height - gap * (rows - 1)) // rows   #세로 최대 크기 계산
+    size = min(max_w, max_h, 130)                      #카드 한 장 크기
+
+    total_w = cols * size + gap * (cols - 1)
+    total_h = rows * size + gap * (rows - 1)
+
+    x0 = area.x + (area.width - total_w) // 2           #카드덩어리 x 시작 좌표
+    y0 = area.y + (area.height - total_h) // 2          #카드덩어리 y 시작 좌표
+
+    rects = []
+    for i in range(rows):
+        for j in range(cols):
+            card_x = x0 + j * (size + gap)      #card_x, card_y는 카드마다 값이 다르므로 for문 안에서 정의해야 한다.
+            card_y = y0 + i * (size + gap)
+            rects.append(pygame.Rect(card_x, card_y, size, size))
+    return rects
 
 
 class Game:
     def __init__(self, screen):
         self.screen = screen
-        ok = load_font(18)[1]                               # 한글 글꼴이 있으면 한국어, 없으면 영어 문구
         self.sfx_data = {n: pygame.mixer.Sound(os.path.join(SND_DIR, n + ".wav")) for n in SFX_NAMES}
         for snd in self.sfx_data.values():
             snd.set_volume(SFX_VOLUME)
-        self.f_sb, _ = load_font(18, True)
-        self.f_m, _ = load_font(24, True)
-        self.f_l, _ = load_font(44, True)
-        self.L = KO if ok else EN
+        self.f_sb = load_font(18, True)
+        self.f_m = load_font(24, True)
+        self.f_l = load_font(44, True)
+        self.L = TEXT
         self.faces, self.backs = {}, {}
         UI = "ui/"
         self.ui = {"bg": load_img(UI + "bg.png"), "hud": load_img(UI + "hud.png"),
@@ -432,40 +452,75 @@ class Game:
         pygame.draw.rect(s, (255, 226, 140), bar)
 
     # ---------------- 진행 ----------------
-    def new_game(self, start=True):
-        self.paused = False
-        self.stage, self.score, self.combo = 1, 0, 0
-        self.all_clear = False                              # 마지막 스테이지까지 클리어했는지
-        self.earned = 0
-        self.lock = 0.0
-        if start:
-            self.start_stage()
 
-    def start_stage(self):
+    def new_game(self, start=True): #새 게임 시작
+        self.paused = False
+        self.stage = 1
+        self.score = 0
+        self.combo = 0
+        self.all_clear = False
+        self.earned = 0     #상금 초기화
+        self.lock = 0.0     #입력 무시 시간 초기화 -> 입력 가능
+        if start == True:
+            self.start_stage()  #첫 스테이지 만들기
+
+    def start_stage(self):  #스테이지 시작 준비
+        #스테이지 준비 (행, 열, 카드 칸, 카드 짝 수)
         rows, cols = grid_of(self.stage)
-        rects = layout(rows, cols)
-        pairs = rows * cols // 2
-        order = KINDS[:]
-        random.shuffle(order)
-        kinds = [order[i % len(order)] for i in range(pairs)] * 2
-        random.shuffle(kinds)
-        self.cards = [Card(k, r) for k, r in zip(kinds, rects)]
+        rects = layout(rows, cols)  #카드 목록 가져오기
+        pairs = rows * cols // 2  #카드 짝 수 계산
+
+        #카드 복사 및 섞기
+        order = KINDS[:]    #카드 목록 복사 <- 원본 카드와 섞이지 않도록 별도의 리스트에 저장
+        random.shuffle(order)   #카드 섞기
+
+        #카드 짝 수만큼 종류 뽑기
+        picked = [] #뽑은 카드 리스트
+
+        for i in range(pairs):
+            kind = order[i % len(order)]
+            picked.append(kind)
+
+        #카드 두 개로 만들기
+        kinds = picked * 2   #뽑은 카드 두 개로 만들기
+        random.shuffle(kinds)   #무작위로 섞기
+
+        #카드 생성
+        self.cards = []
+
+        for i in range(len(rects)):
+            kind = kinds[i]         #카드 종류
+            rect = rects[i]         #카드 위치와 크기
+            card = Card(kind, rect)
+            
+            self.cards.append(card)     #카드 목록에 추가
+
+        #시간 제한 설정
         self.time_limit = stage_time(self.stage)
         self.time_left = float(self.time_limit)
-        self.up_cards, self.resolve = [], None
+
+        #카드 상태 초기화
+        self.up_cards = []
+        self.resolve = None
         self.combo = 0
-        for c in self.cards:
-            c.up = True                                                # 바로 앞면 공개
+
+        #모든 카드 앞면으로 뒤집기
+        for card in self.cards:
+            card.up = True
+
+        #카드 공개 시간 설정
         self.preview_total = float(preview_time(len(self.cards)))
         self.preview_t = self.preview_total
-        self.state = "preview"                                         # 카운트다운이 끝나면 다시 뒤집고 플레이
 
-    def sfx(self, name):
+        #공개 상태로 설정
+        self.state = "preview"
+
+    def sfx(self, name):    #효과음 재생
         self.sfx_data[name].play()
 
-    def quit_game(self):
-        """그만하기: 지금까지의 점수를 상금으로 지급하고 게임 종료 창을 띄움"""
-        self.end_game()
+    def quit_game(self):    #그만하기
+        self.end_game(quiet=False)  #quiet=False: 종료 효과음 재생
+
 
     def window(self):
         """지금 떠 있는 창의 Rect 와 버튼 Rect 들 (그리기와 클릭 판정에 같이 사용). 버튼은 왼쪽부터 순서대로"""
@@ -764,7 +819,7 @@ class Game:
             ix = panel.centerx - self.ui["howto"].get_width() // 2
             iy = panel.y + 104
             s.blit(self.ui["howto"], (ix, iy))
-            for cx, key in ((130, "how1"), (380, "how2"), (630, "how3")):      # 그림 속 설명 칸 가운데
+            for cx, key in ((130, "howtodo1"), (380, "howtodo2"), (630, "howtodo3")):      # 그림 속 설명 칸 가운데
                 self.text(L[key], self.f_m, (255, 240, 205), center=(ix + cx, iy + 202))
             self.text(L["rule"], self.f_m, (255, 255, 255), center=(panel.centerx, panel.y + 372))
             self.draw_buttons(buttons, {"home": L["home"], "start": L["start"]})
