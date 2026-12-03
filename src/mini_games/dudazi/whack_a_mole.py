@@ -68,10 +68,10 @@ def difficulty(level):
 #  [보상 수정] 구간 클리어 보상 = (10,000 + (레벨-1) × 5,000) × 직책 배율
 #  직책 배율은 professor_save.json 의 '보상배율' 값을 읽기만 합니다 (파일은 절대 수정하지 않음)
 # ──────────────────────────────────────────────────────────────
+PROFESSOR_SAVE_DIR = r"C:\Users\ijdcn\Desktop\nurturegame\src\career"
 PROFESSOR_SAVE_FILE = "professor_save.json"
-REWARD_BASE = 10000          # LEVEL 1 기본 보상
-REWARD_STEP = 5000           # 레벨이 1 오를 때마다 증가하는 금액
-
+REWARD_BASE = 10000
+REWARD_STEP = 5000
 
 def load_reward_multiplier():
     """professor_save.json 에서 현재 직책의 보상 배율을 읽기 전용으로 가져옴.
