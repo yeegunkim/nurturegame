@@ -21,6 +21,10 @@ SAVE_PATH = BASE_DIR.parents[1] / "career" / "professor_save.json"
 BASE_MONEY_MIN = 10000
 BASE_MONEY_MAX = 20000
 
+# 점수(패들 히트) 1점당 보상, 레벨 상승 때 추가 보상 (둘 다 직책 배율 적용)
+REWARD_PER_HIT = 500
+LEVEL_UP_BONUS = 1000
+
 # 위에서부터 먼저 일치하는 항목을 사용 (일본진출을 교수보다 먼저 검사)
 RANK_MULTIPLIERS = [
     ("일본", 10000),
@@ -324,8 +328,7 @@ class Game:
         self.multiplier = multiplier_for(self.rank)
 
     def reward_per_hit(self):
-        base = 30 if self.level == 1 else 50
-        return base * self.multiplier
+        return REWARD_PER_HIT * self.multiplier
 
     def give_money(self, amount):
         self.coins += amount
@@ -650,7 +653,14 @@ class Game:
                 self.audio.later(0.45, lambda: self.audio.play_sfx("sfx_levelup"))
                 self.audio.set_tier(tier_for_score(self.score))
 
-                self.notice = f"재제출 압박 증가! 난이도 {self.level}"
+                # 레벨업 보너스
+                level_bonus = LEVEL_UP_BONUS * self.multiplier
+                self.give_money(level_bonus)
+
+                self.notice = (
+                    f"재제출 압박 증가! 난이도 {self.level} "
+                    f"(보너스 +{level_bonus:,}원)"
+                )
                 self.notice_timer = 2.0
 
                 self.add_particles(
