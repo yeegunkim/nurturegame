@@ -481,7 +481,7 @@ HOUSE = HOUSES[0]
 DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER = {}, [], []
 SAVE_FILE = str(BASE_DIR / "save.json")
 STATUS_RECT = (W - 254, H - 277, 238, 261)
-HOUSE_PRICES = {"banjiha": 0, "apartment": 5000000, "house": 30000000}
+HOUSE_PRICES = {"banjiha": 0, "apartment": 100000000, "house": 500000000}
 SHOP_TABS = ("음식", "의상", "인테리어", "컴퓨터", "부동산")
 OUTFITS = {"기본 의상": (0, None), "빨간 넥타이": (15000, (180, 57, 58)), "파란 넥타이": (20000, (55, 105, 173)), "초록 스카프": (25000, (60, 137, 89))}
 # 의상 탭 안의 하위 카테고리 (인테리어 탭의 가구 카테고리 전환과 같은 방식)
@@ -491,16 +491,16 @@ OUTFIT_SUBTABS = ("의상", "장식")
 #   id 는 img/customization/accessories/acc_<id>.png 파일명과 연결됨 (원본 이미지는 수정하지 않음)
 ACC_DIR = os.path.join("img", "customization", "accessories")
 ACCESSORIES = {
-    "hat":           ("모자",              12000, "acc_hat.png",           "head"),
+    "hat":           ("모자",              10000, "acc_hat.png",           "head"),
     "beanie":        ("비니",              10000, "acc_beanie.png",        "head"),
-    "bunnyheadband": ("토끼 머리띠",       18000, "acc_bunnyheadband.png", "head"),
-    "ribbon":        ("리본",               8000, "acc_ribbon.png",        "head"),
-    "fox":           ("여우 귀 머리띠",    20000, "acc_fox.png",           "head"),
-    "neko_blue":     ("파랑 고양이 머리띠", 22000, "acc_neko_blue.png",    "head"),
-    "neko_pink":     ("분홍 고양이 머리띠", 22000, "acc_neko_pink.png",    "head"),
-    "sunglasses":    ("선글라스",          15000, "acc_sunglasses.png",    "face"),
-    "hanya":         ("한냐 가면",         30000, "acc_hanya.png",         "face"),
-    "nezco":         ("대나무 입마개",     25000, "acc_nezco.png",         "face"),
+    "sunglasses":    ("선글라스",          20000, "acc_sunglasses.png",    "face"),
+    "ribbon":        ("리본",               50000, "acc_ribbon.png",        "head"),
+    "bunnyheadband": ("토끼 머리띠",       40000, "acc_bunnyheadband.png", "head"),
+    "fox":           ("여우 머리띠",    50000, "acc_fox.png",           "head"),
+    "neko_blue":     ("고양이 머리띠(BLUE)", 100000, "acc_neko_blue.png",    "head"),
+    "neko_pink":     ("고양이 머리띠(PINK)", 100000, "acc_neko_pink.png",    "head"),
+    "hanya":         ("한냐 가면",         250000, "acc_hanya.png",         "face"),
+    "nezco":         ("네즈코 대나무",     300000, "acc_nezco.png",         "face"),
 }
 ACC_SLOT_LABEL = {"head": "머리 장식", "face": "얼굴 장식"}
 ENERGY_DECAY_SECONDS = 15.0
