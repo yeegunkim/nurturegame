@@ -17,6 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import pygame
+import accessory_render
 
 # === 연구하기 버튼: 승급 관련 파일은 src/career 폴더에 그대로 둡니다. ===
 BASE_DIR = Path(__file__).resolve().parent
@@ -483,6 +484,25 @@ STATUS_RECT = (W - 254, H - 277, 238, 261)
 HOUSE_PRICES = {"banjiha": 0, "apartment": 5000000, "house": 30000000}
 SHOP_TABS = ("음식", "의상", "인테리어", "컴퓨터", "부동산")
 OUTFITS = {"기본 의상": (0, None), "빨간 넥타이": (15000, (180, 57, 58)), "파란 넥타이": (20000, (55, 105, 173)), "초록 스카프": (25000, (60, 137, 89))}
+# 의상 탭 안의 하위 카테고리 (인테리어 탭의 가구 카테고리 전환과 같은 방식)
+OUTFIT_SUBTABS = ("의상", "장식")
+# 장식(악세사리): id -> (표시 이름, 가격, 이미지 파일, 착용 위치)
+#   착용 위치 slot: head(머리 위) / face(얼굴) — 같은 위치는 한 번에 하나만 착용
+#   id 는 img/customization/accessories/acc_<id>.png 파일명과 연결됨 (원본 이미지는 수정하지 않음)
+ACC_DIR = os.path.join("img", "customization", "accessories")
+ACCESSORIES = {
+    "hat":           ("모자",              12000, "acc_hat.png",           "head"),
+    "beanie":        ("비니",              10000, "acc_beanie.png",        "head"),
+    "bunnyheadband": ("토끼 머리띠",       18000, "acc_bunnyheadband.png", "head"),
+    "ribbon":        ("리본",               8000, "acc_ribbon.png",        "head"),
+    "fox":           ("여우 귀 머리띠",    20000, "acc_fox.png",           "head"),
+    "neko_blue":     ("파랑 고양이 머리띠", 22000, "acc_neko_blue.png",    "head"),
+    "neko_pink":     ("분홍 고양이 머리띠", 22000, "acc_neko_pink.png",    "head"),
+    "sunglasses":    ("선글라스",          15000, "acc_sunglasses.png",    "face"),
+    "hanya":         ("한냐 가면",         30000, "acc_hanya.png",         "face"),
+    "nezco":         ("대나무 입마개",     25000, "acc_nezco.png",         "face"),
+}
+ACC_SLOT_LABEL = {"head": "머리 장식", "face": "얼굴 장식"}
 ENERGY_DECAY_SECONDS = 15.0
 
 
@@ -1145,6 +1165,17 @@ class Progress:
         self.outfit = data.get("outfit", "기본 의상")
         if self.outfit not in self.owned_outfits:
             self.outfit = "기본 의상"
+        # 장식: 구매 목록(owned_accessories)과 장착 상태(accessories = {위치: id})를 따로 저장
+        owned_acc = data.get("owned_accessories", [])
+        self.owned_accessories = set()
+        if isinstance(owned_acc, list):
+            self.owned_accessories.update(k for k in owned_acc if isinstance(k, str) and k in ACCESSORIES)
+        self.accessories = {}
+        saved_acc = data.get("accessories", {})
+        if isinstance(saved_acc, dict):
+            for slot, key in saved_acc.items():
+                if key in self.owned_accessories and ACCESSORIES[key][3] == slot:    # 구매한 것만, 맞는 위치에만
+                    self.accessories[slot] = key
         self.hygiene = max(0, min(100, float(data.get("hygiene", 75))))
         # Lv.1 컴퓨터는 기본 보유(구매 완료)로 시작하고, 이후 업그레이드는 순서대로 구매.
         self.computer_level = max(1, min(PC_MAX_LEVEL, int(data.get("computer_level", 1))))      # 지금 적용 중인 레벨
@@ -1210,6 +1241,7 @@ class Progress:
     def to_dict(self):
         return {"food": round(self.food, 2), "bladder": round(self.bladder, 2),
                 "owned_houses": sorted(self.owned_houses), "owned_outfits": sorted(self.owned_outfits), "outfit": self.outfit,
+                "owned_accessories": sorted(self.owned_accessories), "accessories": dict(self.accessories),
                 "hygiene": round(self.hygiene, 2), "computer_level": self.computer_level, "owned_computers": sorted(self.owned_computers),
                 "computer_purchased": self.computer_level > 0,
                 "food_inventory": self.food_inventory,
@@ -1271,6 +1303,7 @@ class ItemPopup:
         self.mode = mode  # shop / furniture / fridge
         self.category = "음식"
         self.furniture_category = "전체"
+        self.outfit_category = OUTFIT_SUBTABS[0]      # 의상 탭 안의 하위 카테고리 (의상 / 장식)
         self.search_text = ""
         self.search_composition = ""
         self.search_focused = False
@@ -1297,6 +1330,10 @@ class ItemPopup:
                      "price": PC_FIRST_PRICE if level == 1 else (level - 1) * 40000}
                     for level, name in enumerate(PC_NAMES, 1)]
         if self.mode == "shop" and self.category == "의상":
+            if self.outfit_category == "장식":
+                return [{"kind": "accessory", "id": key, "name": name, "price": price, "slot": slot,
+                         "image_path": os.path.join(ACC_DIR, filename)}
+                        for key, (name, price, filename, slot) in ACCESSORIES.items()]
             return [{"kind": "outfit", "name": name, "price": price} for name, (price, _) in OUTFITS.items()]
         if self.mode == "shop" and self.category == "부동산":
             return [{"kind": "house", "name": h["name"], "key": h["key"], "price": HOUSE_PRICES[h["key"]]} for h in HOUSES]
@@ -1362,6 +1399,14 @@ class ItemPopup:
     def _shows_interior_search(self):
         return self.mode == "furniture" or (self.mode == "shop" and self.category == "인테리어")
 
+    def outfit_tabs(self):
+        """의상 탭 안의 하위 카테고리 버튼 (의상 / 장식). 인테리어 탭의 카테고리 버튼과 같은 자리·모양."""
+        if self.mode == "shop" and self.category == "의상":
+            gap = 7
+            width = (self.panel.width - 50 - gap * (len(OUTFIT_SUBTABS) - 1)) // len(OUTFIT_SUBTABS)
+            for i, label in enumerate(OUTFIT_SUBTABS):
+                yield label, pygame.Rect(self.panel.x + 25 + i * (width + gap), self.panel.y + 107, width, 34)
+
     def interior_tabs(self):
         if self._shows_interior_search():
             categories = ("전체", *FurnitureShop.CATEGORIES)
@@ -1385,6 +1430,8 @@ class ItemPopup:
     def layout(self, room):
         items = self.items(room)
         first_y = self.search_rect.bottom + 14 if self._shows_interior_search() else self.panel.y + 116
+        if self.mode == "shop" and self.category == "의상":
+            first_y = self.panel.y + 107 + 34 + 12                       # 의상/장식 버튼 아래에서 시작
         viewport = pygame.Rect(self.panel.x + 25, first_y, self.panel.width - 50, self.panel.bottom - 83 - first_y)
         cols, gap, row_h = 2, 12, 82
         cw = (viewport.width - gap) // 2
@@ -1452,6 +1499,10 @@ class ItemPopup:
             if rect.collidepoint(pos):
                 self.furniture_category, self.scroll = value, 0
                 return False
+        for value, rect in self.outfit_tabs():
+            if rect.collidepoint(pos):
+                self.outfit_category, self.scroll = value, 0
+                return False
         viewport, entries = self.layout(room)
         if not viewport.collidepoint(pos):
             return False
@@ -1504,13 +1555,20 @@ class ItemPopup:
             path = item["image_path"]
         if path not in self.preview_cache:
             try:
-                spr = pygame.image.load(path).convert_alpha()
+                if item["kind"] == "accessory":
+                    spr = accessory_image(item["id"])
+                    if spr is None:
+                        raise OSError(path)
+                else:
+                    spr = pygame.image.load(path).convert_alpha()
                 if item.get("folder") == "background":
                     bounds = spr.get_bounding_rect(min_alpha=32)
                     if bounds.width and bounds.height:
                         spr = spr.subsurface(bounds)
                 scale = min(61 / max(1, spr.get_width()), 56 / max(1, spr.get_height()))
-                self.preview_cache[path] = pygame.transform.scale(spr, (max(1, round(spr.get_width() * scale)), max(1, round(spr.get_height() * scale))))
+                size = (max(1, round(spr.get_width() * scale)), max(1, round(spr.get_height() * scale)))
+                self.preview_cache[path] = (pygame.transform.smoothscale(spr, size) if item["kind"] == "accessory"
+                                            else pygame.transform.scale(spr, size))
             except (OSError, pygame.error):
                 self.preview_cache[path] = None
         spr = self.preview_cache[path]
@@ -1540,6 +1598,8 @@ class ItemPopup:
                 self._button(screen, pygame.Rect(self.panel.x + 25 + i * 148, self.panel.y + 63, 138, 37), key, self.category == key)
         for key, rect in self.interior_tabs():
             self._button(screen, rect, key, self.furniture_category == key)
+        for key, rect in self.outfit_tabs():
+            self._button(screen, rect, key, self.outfit_category == key)
         if self._shows_interior_search():
             self._draw_search(screen)
         viewport, entries = self.layout(room)
@@ -1554,10 +1614,12 @@ class ItemPopup:
                         and room.furniture_choices.get(item["name"], "") == item["style"])
             active = (owned if self.mode == "shop" else selected) or (item["kind"] == "computer" and item["level"] == owner.computer_level)
             if item["kind"] == "outfit": active = item["name"] in owner.owned_outfits
+            if item["kind"] == "accessory": active = item["id"] in owner.owned_accessories
             if item["kind"] == "house": active = item["key"] in owner.owned_houses
             hot = rect.collidepoint(pygame.mouse.get_pos())
             # 초록색 배경은 지금 적용 중인 아이템만 (가구 / 의상 / 컴퓨터 레벨 / 현재 거주 중인 집)
             applied = ((item["kind"] == "furniture" and selected) or (item["kind"] == "outfit" and owner.outfit == item["name"])
+                       or (item["kind"] == "accessory" and owner.accessories.get(item["slot"]) == item["id"])
                        or (item["kind"] == "computer" and item["level"] == owner.computer_level)
                        or (item["kind"] == "house" and item["key"] == HOUSE["key"]))
             pygame.draw.rect(screen, RETRO_DARK, rect)
@@ -1579,6 +1641,11 @@ class ItemPopup:
             elif item["kind"] == "outfit":
                 self._write(screen, item["name"], rect.x+76, rect.y+8)
                 action = "착용 중" if owner.outfit == item["name"] else ("보유 중" if active else f"{item['price']:,}원 · 구매")
+            elif item["kind"] == "accessory":
+                worn = owner.accessories.get(item["slot"]) == item["id"]
+                self._write(screen, item["name"], rect.x+76, rect.y+8)
+                self._write(screen, ACC_SLOT_LABEL[item["slot"]], rect.x+76, rect.y+33, RETRO_LCD_DARK, self.small)
+                action = "착용 중 · 눌러서 해제" if worn else ("보유 중 · 눌러서 착용" if active else f"{item['price']:,}원 · 구매")
             elif item["kind"] == "computer":
                 level = item["level"]
                 self._write(screen, f"Lv.{level}  {item['name']}", rect.x + 76, rect.y + 8)
@@ -1689,6 +1756,94 @@ def draw_outfit(screen, name, spr, origin, facing):
         pygame.draw.rect(screen,c,(cx-5,cy-2,10,4)); pygame.draw.rect(screen,c,(cx+1,cy+2,4,8))
     else:
         pygame.draw.polygon(screen,c,[(cx-3,cy),(cx+3,cy),(cx+1,cy+4),(cx+3,cy+12),(cx,cy+15),(cx-3,cy+12),(cx-1,cy+4)])
+
+
+# === 장식(악세사리) 이미지 처리와 캐릭터 착용 그리기 시작 ===
+# 원본 acc_*.png 는 투명 배경 대신 흰색/회색 체크무늬가 불투명 픽셀로 들어 있음(알파가 전부 255).
+# 그대로 그리면 체크무늬 사각형이 같이 찍히므로, 파일은 그대로 두고 불러올 때 메모리에서만 배경을 투명 처리한다.
+# 상점 썸네일과 캐릭터 착용이 모두 accessory_image() 하나를 거치므로 두 곳의 모습이 항상 같다.
+_ACC_CACHE = {}
+_ACC_WORK = 160                      # 배경 제거는 가로세로 최대 이 크기로 줄여서 처리 (썸네일·착용 크기에는 충분하고 빠름)
+
+
+def _strip_checker(spr):
+    """가장자리와 이어진 밝은 무채색(체크무늬 칸)만 투명하게 만든다. 4방향 연결이라 윤곽선이 닫힌 그림 안쪽은 지워지지 않음."""
+    w, h = spr.get_size()
+    k = min(1.0, _ACC_WORK / max(w, h))
+    if k < 1.0:
+        spr = pygame.transform.smoothscale(spr, (max(1, round(w * k)), max(1, round(h * k))))
+        w, h = spr.get_size()
+    rgb = pygame.image.tobytes(spr, "RGB")
+    def bg_like(i):
+        r, g, b = rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]
+        lo = min(r, g, b)
+        return lo >= 150 and max(r, g, b) - lo <= 6              # 밝고 색이 거의 없는 칸 = 체크무늬
+    seen = bytearray(w * h)
+    stack = [x for x in range(w)] + [(h - 1) * w + x for x in range(w)]            # 위·아래 가장자리
+    stack += [y * w for y in range(h)] + [y * w + w - 1 for y in range(h)]        # 왼쪽·오른쪽 가장자리
+    while stack:
+        i = stack.pop()
+        if seen[i] or not bg_like(i):
+            continue
+        seen[i] = 1
+        x, y = i % w, i // w
+        if x > 0: stack.append(i - 1)
+        if x < w - 1: stack.append(i + 1)
+        if y > 0: stack.append(i - w)
+        if y < h - 1: stack.append(i + w)
+    out = spr.convert_alpha()
+    for i in range(w * h):
+        if seen[i]:
+            out.set_at((i % w, i // w), (0, 0, 0, 0))
+    bounds = out.get_bounding_rect(min_alpha=32)                 # 투명 여백은 잘라서 크기 계산이 정확하도록
+    return out.subsurface(bounds).copy() if bounds.width and bounds.height else out
+
+
+def accessory_image(key):
+    """장식 이미지(배경 투명 처리 + 여백 제거)를 한 번만 만들어 재사용. 이미지가 없거나 읽을 수 없으면 None"""
+    if key not in _ACC_CACHE:
+        try:
+            _ACC_CACHE[key] = _strip_checker(pygame.image.load(os.path.join(ACC_DIR, ACCESSORIES[key][2])).convert_alpha())
+        except (OSError, pygame.error, KeyError) as exc:
+            print("[장식 이미지]", key, exc, file=sys.stderr)
+            _ACC_CACHE[key] = None
+    return _ACC_CACHE[key]
+
+
+# 착용 합성(도트 아트·앞뒤 레이어·머리 위치 검출)은 accessory_render.py 가 담당한다.
+# 여기서는 게임의 확대 배율을 알려 주고, 기존 호출부(draw_accessories)를 그대로 유지하는 얇은 연결만 둔다.
+accessory_render.SCALE = SPR_SCALE
+
+
+def _fallback_draw_accessory(screen, key, slot, spr, origin, facing):
+    """도트 아트(accessory_render.ART)가 아직 없는 새 장식을 위한 대비책: 원본 그림을 최근접 확대(블러 없음)로 머리/얼굴에 얹는다."""
+    lm = accessory_render.landmarks(spr)
+    img = accessory_image(key) if key in ACCESSORIES else None
+    if lm is None or img is None or (slot == "face" and facing == "up"):
+        return
+    top, hx0, hx1 = lm
+    hw = (hx1 - hx0 + 1) * SPR_SCALE
+    w = max(1, round(hw * (1.05 if slot == "head" else 0.9)))
+    h = max(1, round(w * img.get_height() / img.get_width()))
+    scaled = pygame.transform.scale(img, (w, h))
+    cx = origin[0] + (hx0 + hx1 + 1) / 2 * SPR_SCALE
+    y = origin[1] + (top + (3 if slot == "head" else 8)) * SPR_SCALE
+    rect = scaled.get_rect(midbottom=(round(cx), round(y))) if slot == "head" else scaled.get_rect(center=(round(cx), round(y)))
+    screen.blit(scaled, rect)
+
+
+def draw_accessories(screen, progress, spr, origin, facing):
+    """장착한 장식을 캐릭터(spr, origin 위치)에 입혀서 그린다. 집 화면의 모든 캐릭터 그리기(걷기·앉기·식사·세수 등)가 이 함수를 쓴다.
+    캐릭터를 먼저 그린 뒤 호출. 머리 위치는 캐릭터 이미지에서 매번 찾고, 앞/뒤 레이어는 악세사리·방향별로 따로 처리한다."""
+    equipped = progress.accessories
+    if not equipped:
+        return
+    character = getattr(progress, "character", "professor")          # 캐릭터가 여러 명이 되면 이 값으로 캐릭터별 설정을 고른다
+    accessory_render.draw(screen, equipped, spr, origin, facing, character)
+    for slot, key in equipped.items():
+        if key in ACCESSORIES and key not in accessory_render.ART:
+            _fallback_draw_accessory(screen, key, slot, spr, origin, facing)
+# === 장식(악세사리) 이미지 처리와 캐릭터 착용 그리기 끝 ===
 
 
 class ChapterResearch(story_gui.CareerStoryUI if story_gui is not None else object):
@@ -2048,6 +2203,25 @@ class Room:
             self.progress.outfit = name
             self.save_game()
             self.notify(f"{name} 착용 완료!")
+            return
+        if item["kind"] == "accessory":
+            key, slot = item["id"], item["slot"]
+            if key not in self.progress.owned_accessories:          # 처음 누르면 구매만
+                if not self.progress.spend(price):
+                    self.notify("게임머니 부족 또는 저장 오류")
+                    return
+                self.progress.owned_accessories.add(key)
+                self.save_game()
+                self.notify(f"{item['name']} 구매 완료! 다시 누르면 착용합니다.")
+                return
+            if self.progress.accessories.get(slot) == key:           # 착용 중인 것을 누르면 해제
+                del self.progress.accessories[slot]
+                self.save_game()
+                self.notify(f"{item['name']} 착용 해제")
+                return
+            self.progress.accessories[slot] = key                    # 같은 위치의 다른 장식은 자동으로 교체
+            self.save_game()                                         # → save.json 에 즉시 저장
+            self.notify(f"{item['name']} 착용 완료!")
             return
         if item["kind"] == "computer":
             self.upgrade_computer(item["level"])
@@ -2470,6 +2644,7 @@ class Room:
         origin = (fx - spr.get_width() // 2, fy - spr.get_height() + round(SPR_SCALE) - bob)
         screen.blit(spr, origin)
         draw_outfit(screen, self.progress.outfit, spr, origin, p.facing)
+        draw_accessories(screen, self.progress, spr, origin, p.facing)
 
     def draw_debug(self, screen):
         for i in range(int(NX / 0.25) + 1):
@@ -2917,6 +3092,10 @@ class InteractionController:
         if self.action in ("sit", "eat", "desk_sit"):
             facing = "left" if spec["motion"] == "sit_left" else "right"
             draw_outfit(screen, room.progress.outfit, spr, origin, facing)
+        if self.action in ("sit", "eat", "desk_sit"):
+            draw_accessories(screen, room.progress, spr, origin, facing)
+        elif spec["motion"] in ("wash", "fridge", "toilet"):               # 이 동작들은 왼쪽을 보고 있음 (mirror 면 오른쪽)
+            draw_accessories(screen, room.progress, spr, origin, "right" if spec["mirror"] else "left")
         if spec["back"]:                                      # 등받이만 캐릭터 위에 다시 그림 (등받이 앞 / 나머지 의자 뒤)
             name, side, ratio = spec["back"]
             im = room.img[name]
