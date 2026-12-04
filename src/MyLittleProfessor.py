@@ -1,6 +1,6 @@
 """교수님 키우기 - 컴퓨터 통합 메뉴 및 생활 시스템 개선판.
 기존 img/, career/, mini_games/ 폴더와 save.json을 유지하세요.
-컴퓨터: 레트로 바탕화면 (음식/의상/가구/컴퓨터/부동산/연구하기), 현관문: 출근, 바닥 더블 클릭: 빠른 이동.
+컴퓨터: 레트로 바탕화면 (음식/의상/인테리어/컴퓨터/부동산/연구하기), 현관문: 출근, 바닥 더블 클릭: 빠른 이동.
 연구: 기존 career/story_event_gui.py와 scenario_events.json 및 scenario_art 그대로 사용.
 사운드: audio/home_bgm.wav (미니게임 진입 시 중지, 복귀 시 재생).
 """
@@ -12,6 +12,8 @@ import os
 import random
 import sys
 import tempfile
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
 import pygame
@@ -432,12 +434,22 @@ def load_room_layers(key):
     """레이어 PNG 를 불러와 (합친 배경, {레이어이름: Surface}) 로 돌려줌 (그리는 순서: 벽 -> 바닥 -> 창문/거울/문)"""
     layers = {}
     for name in ROOM_LAYERS[key]:
-        path = "img/background/%s/%s_interior_%s.png" % (key, key, name)
+        path = room_layer_path(key, name)
+        if name == "mirror" and not os.path.isfile(path):
+            continue  # 거울이 별도 가구 이미지로 제공되는 경우
         layers[name] = pygame.image.load(path).convert_alpha()      # 파일이 없으면 어떤 파일인지 오류로 알려 줌
+    return compose_room_layers(layers), layers
+
+
+def room_layer_path(key, name, style=""):
+    return os.path.join("img", "background", key, style, f"{key}_interior_{name}.png")
+
+
+def compose_room_layers(layers):
     room = pygame.Surface(next(iter(layers.values())).get_size(), pygame.SRCALPHA)
     for surf in layers.values():
         room.blit(surf, (0, 0))
-    return room, layers
+    return room
 
 
 HOUSES = [
@@ -469,7 +481,7 @@ DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER = {}, [], []
 SAVE_FILE = str(BASE_DIR / "save.json")
 STATUS_RECT = (W - 254, H - 277, 238, 261)
 HOUSE_PRICES = {"banjiha": 0, "apartment": 5000000, "house": 30000000}
-SHOP_TABS = ("음식", "의상", "가구", "컴퓨터", "부동산")
+SHOP_TABS = ("음식", "의상", "인테리어", "컴퓨터", "부동산")
 OUTFITS = {"기본 의상": (0, None), "빨간 넥타이": (15000, (180, 57, 58)), "파란 넥타이": (20000, (55, 105, 173)), "초록 스카프": (25000, (60, 137, 89))}
 ENERGY_DECAY_SECONDS = 15.0
 
@@ -532,6 +544,10 @@ def load_saved_house(settings):
     return "banjiha"
 
 
+def normalize_furniture_style(style):
+    return "AntiqueRococo" if style == "AntiqurRococo" else style
+
+
 def load_furniture_choices(settings, active_house):
     saved = settings.get("furniture")
     if not isinstance(saved, dict):
@@ -545,7 +561,7 @@ def load_furniture_choices(settings, active_house):
         if isinstance(choices, dict):
             shared.update((name, style) for name, style in choices.items() if isinstance(style, str))
     shared.update((name, style) for name, style in saved.items() if isinstance(style, str))
-    return shared
+    return {name: normalize_furniture_style(style) for name, style in shared.items()}
 
 
 def save_house(key, furniture, progress=None):
@@ -864,15 +880,64 @@ class FurnitureShop:
         "주방": ("kitchen", (("의자", "chair"), ("싱크대", "kitchen"), ("식탁", "dining"), ("냉장고", "fridge"))),
         "침실": ("bedroom", (("침대", "bed"),)),
         "화장실": ("bathroom", (("변기", "toilet"), ("세면대", "sink"), ("샤워실", "shower_base"), ("거울", "mirror"))),
+        "서재": ("utilityroom", (("책상", "desk"), ("서재 의자", "desk_chair"))),
+        "건축": ("background", (("벽", "wall_finish"), ("바닥", "floor_finish"), ("창문", "window_finish"),
+                              ("현관문", "door_finish"), ("파티션", "partition"))),
     }
     STYLES = (
-        ("", "기본"), ("AntiqurRococo", "로코코"), ("Black", "블랙"), ("Cottage", "코티지"),
+        ("", "기본"), ("AntiqueRococo", "로코코"), ("Black", "블랙"), ("Cottage", "코티지"),
         ("MidCentury", "미드센추리"), ("Retro", "레트로"), ("Sage", "세이지"), ("WalnutWood", "월넛"),
     )
+    ITEM_SEARCH_ALIASES = {
+        "chair": ("Chair", "Dining Chair"),
+        "kitchen": ("Kitchen Sink", "Kitchen Counter", "Kitchen Cabinet", "Sink"),
+        "dining": ("Dining Table", "Table"),
+        "fridge": ("Fridge", "Refrigerator"),
+        "bed": ("Bed",),
+        "toilet": ("Toilet",),
+        "sink": ("Bathroom Sink", "Washbasin", "Sink"),
+        "shower_base": ("Shower", "Shower Base", "Shower Enclosure"),
+        "mirror": ("Mirror",),
+        "desk": ("Desk", "Writing Desk", "Study Desk"),
+        "desk_chair": ("Desk Chair", "Office Chair", "Study Chair"),
+        "wall_finish": ("Wall", "Wall Finish", "Wallpaper"),
+        "floor_finish": ("Floor", "Flooring"),
+        "window_finish": ("Window",),
+        "door_finish": ("Door", "Front Door", "Entry Door"),
+        "partition": ("Partition", "Room Divider"),
+    }
+    THEME_SEARCH_ALIASES = {
+        "": ("Default", "Basic"),
+        "AntiqueRococo": ("Rococo", "앤틱 로코코"),
+        "WalnutWood": ("Walnut", "월넛 우드"),
+    }
+
+
+ARCHITECTURE_LAYERS = {
+    "wall_finish": ("wall", "wall_room", "wall_corridor"),
+    "floor_finish": ("floor_room", "floor_toilet", "floor_entry", "floor_corridor"),
+    "window_finish": ("window", "window_room"),
+    "door_finish": ("door",),
+}
+
+
+def architecture_paths(house, name, style):
+    if name == "partition":
+        folder = os.path.join("img", "background", "partition")
+        directory = os.path.join(folder, style)
+        targets = [target for target, image_dir in house["IMG_DIR"].items() if image_dir == "background/partition"]
+        paths = {target: os.path.join(directory, target + ".png") for target in targets}
+        if style == "AntiqueRococo":
+            paths = {target: path if os.path.isfile(path) else os.path.join(folder, "AntiqurRococo", target + ".png")
+                     for target, path in paths.items()}
+        return paths
+    key = house["key"]
+    return {layer: room_layer_path(key, layer, style) for layer in ROOM_LAYERS[key]
+            if layer in ARCHITECTURE_LAYERS[name]}
 
 
 def furniture_id(name, style):
-    return name + ":" + style
+    return name + ":" + normalize_furniture_style(style)
 
 
 def furniture_price(style):
@@ -1091,7 +1156,10 @@ class Progress:
         saved_food = data.get("food_inventory", {})
         self.food_inventory = {name: max(0, int(saved_food.get(name, 0))) for name in FOOD_INFO} if isinstance(saved_food, dict) else {n: 0 for n in FOOD_INFO}
         owned = data.get("owned_furniture", [])
-        self.owned_furniture = set(owned) if isinstance(owned, list) else set()
+        self.owned_furniture = set()
+        if isinstance(owned, list):
+            self.owned_furniture.update(furniture_id(*item.split(":", 1)) for item in owned
+                                        if isinstance(item, str) and ":" in item)
         # 기본 가구는 무료로 모두 제공하며, 이전 저장파일에서 사용 중인 가구도 소유 처리.
         for _, (_, items) in FurnitureShop.CATEGORIES.items():
             for _, name in items:
@@ -1202,10 +1270,16 @@ class ItemPopup:
     def __init__(self, mode):
         self.mode = mode  # shop / furniture / fridge
         self.category = "음식"
-        self.furniture_category = "주방"
+        self.furniture_category = "전체"
+        self.search_text = ""
+        self.search_composition = ""
+        self.search_focused = False
+        self.search_selected = False
         self.scroll = 0
         self.panel = pygame.Rect(155, 75, 790, 575)
         self.close_rect = pygame.Rect(self.panel.right - 54, self.panel.y + 13, 36, 33)
+        self.search_rect = pygame.Rect(self.panel.x + 25, self.panel.y + 150, self.panel.width - 134, 32)
+        self.clear_search_rect = pygame.Rect(self.search_rect.right + 8, self.search_rect.y, 76, self.search_rect.height)
         self.font = pygame.font.SysFont("malgungothic", 18)
         self.small = pygame.font.SysFont("malgungothic", 15)
         self.heading = pygame.font.SysFont("malgungothic", 26, bold=True)
@@ -1226,23 +1300,91 @@ class ItemPopup:
             return [{"kind": "outfit", "name": name, "price": price} for name, (price, _) in OUTFITS.items()]
         if self.mode == "shop" and self.category == "부동산":
             return [{"kind": "house", "name": h["name"], "key": h["key"], "price": HOUSE_PRICES[h["key"]]} for h in HOUSES]
-        folder, names = FurnitureShop.CATEGORIES[self.furniture_category]
+        filters = self._interior_search_filters()
         result = []
-        for label, name in names:
+        for folder, label, name in self.interior_types():
             for style, style_label in FurnitureShop.STYLES:
+                if filters is not None and ("item", name) not in filters and ("theme", style) not in filters:
+                    continue
                 fid = furniture_id(name, style)
                 if self.mode == "furniture" and fid not in room.progress.owned_furniture:
                     continue
-                if style and not os.path.isfile(os.path.join("img", "furniture", folder, style, name + ".png")):
+                if folder == "background":
+                    paths = tuple(architecture_paths(HOUSE, name, style).values())
+                else:
+                    paths = (os.path.join("img", "furniture", folder, style, name + ".png"),)
+                if (style or folder == "background") and (not paths or not all(os.path.isfile(path) for path in paths)):
                     continue
                 result.append({"kind": "furniture", "name": name, "label": label,
                                "style": style, "style_label": style_label,
-                               "folder": folder, "price": furniture_price(style)})
+                               "folder": folder, "price": furniture_price(style), "image_path": paths[0],
+                               "can_place": folder != "utilityroom" or name in HOUSE["IMG_DIR"]})
         return result
+
+    def interior_types(self):
+        categories = FurnitureShop.CATEGORIES
+        groups = categories.values() if self.furniture_category == "전체" else (categories[self.furniture_category],)
+        for folder, items in groups:
+            for label, name in items:
+                yield folder, label, name
+
+    def _interior_search_filters(self):
+        query = self._search_key(self._search_value())
+        if not query:
+            return None
+        labels = self._interior_search_labels()
+        # 정확한 이름을 우선합니다. 예: 의자와 서재 의자.
+        exact = {key for key, names in labels.items() if query in names}
+        return exact or {key for key, names in labels.items() if any(query in name for name in names)}
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _interior_search_labels():
+        labels = {}
+        for _, items in FurnitureShop.CATEGORIES.values():
+            for label, name in items:
+                aliases = FurnitureShop.ITEM_SEARCH_ALIASES.get(name, ())
+                labels["item", name] = tuple(ItemPopup._search_key(text) for text in (label, *aliases))
+        for style, label in FurnitureShop.STYLES:
+            aliases = FurnitureShop.THEME_SEARCH_ALIASES.get(style, ())
+            labels["theme", style] = tuple(ItemPopup._search_key(text) for text in (style, label, *aliases) if text)
+        return labels
+
+    @staticmethod
+    def _search_key(text):
+        text = unicodedata.normalize("NFC", text).casefold()
+        return "".join(character for character in text if character.isalnum())
+
+    def _search_value(self):
+        committed = "" if self.search_selected and self.search_composition else self.search_text
+        return committed + self.search_composition
+
+    def _shows_interior_search(self):
+        return self.mode == "furniture" or (self.mode == "shop" and self.category == "인테리어")
+
+    def interior_tabs(self):
+        if self._shows_interior_search():
+            categories = ("전체", *FurnitureShop.CATEGORIES)
+            gap = 7
+            width = (self.panel.width - 50 - gap * (len(categories) - 1)) // len(categories)
+            for i, label in enumerate(categories):
+                yield label, pygame.Rect(self.panel.x + 25 + i * (width + gap), self.panel.y + 107, width, 34)
+
+    def _focus_search(self, focused):
+        if focused == self.search_focused:
+            return
+        self.search_focused = focused
+        if focused:
+            pygame.key.set_text_input_rect(self.search_rect)
+            pygame.key.start_text_input()
+        else:
+            pygame.key.stop_text_input()
+            self.search_composition = ""
+            self.search_selected = False
 
     def layout(self, room):
         items = self.items(room)
-        first_y = self.panel.y + (155 if self.mode in ("shop", "furniture") and (self.mode == "furniture" or self.category == "가구") else 116)
+        first_y = self.search_rect.bottom + 14 if self._shows_interior_search() else self.panel.y + 116
         viewport = pygame.Rect(self.panel.x + 25, first_y, self.panel.width - 50, self.panel.bottom - 83 - first_y)
         cols, gap, row_h = 2, 12, 82
         cw = (viewport.width - gap) // 2
@@ -1258,6 +1400,27 @@ class ItemPopup:
         return viewport, entries
 
     def handle(self, event, room):
+        if self.search_focused:
+            if event.type == pygame.TEXTEDITING:
+                self.search_composition, self.scroll = event.text, 0
+                return False
+            if event.type == pygame.TEXTINPUT:
+                prefix = "" if self.search_selected else self.search_text
+                self.search_text = (prefix + event.text)[:32]
+                self.search_composition, self.search_selected, self.scroll = "", False, 0
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    self._focus_search(False)
+                elif not self.search_composition:
+                    if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        self._focus_search(False)
+                    elif event.key == pygame.K_a and event.mod & pygame.KMOD_CTRL:
+                        self.search_selected = True
+                    elif event.key == pygame.K_BACKSPACE or (event.key == pygame.K_DELETE and self.search_selected):
+                        self.search_text = "" if self.search_selected else self.search_text[:-1]
+                        self.search_selected, self.scroll = False, 0
+                return False
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             return True
         if event.type == pygame.MOUSEWHEEL:
@@ -1266,6 +1429,18 @@ class ItemPopup:
         if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
             return False
         pos = event.pos
+        if self._shows_interior_search():
+            if self.search_rect.collidepoint(pos):
+                self._focus_search(True)
+                self.search_selected = False
+                return False
+            if self.clear_search_rect.collidepoint(pos):
+                if self.search_composition:
+                    self._focus_search(False)
+                self.search_text, self.search_selected, self.scroll = "", False, 0
+                self._focus_search(True)
+                return False
+        self._focus_search(False)
         if self.close_rect.collidepoint(pos) or not self.panel.collidepoint(pos):
             return True
         if self.mode == "shop":
@@ -1273,11 +1448,10 @@ class ItemPopup:
                 if pygame.Rect(self.panel.x + 25 + i * 148, self.panel.y + 63, 138, 37).collidepoint(pos):
                     self.category, self.scroll = value, 0
                     return False
-        if self.mode == "furniture" or (self.mode == "shop" and self.category == "가구"):
-            for i, value in enumerate(FurnitureShop.CATEGORIES):
-                if pygame.Rect(self.panel.x + 25 + i * 143, self.panel.y + 107, 135, 34).collidepoint(pos):
-                    self.furniture_category, self.scroll = value, 0
-                    return False
+        for value, rect in self.interior_tabs():
+            if rect.collidepoint(pos):
+                self.furniture_category, self.scroll = value, 0
+                return False
         viewport, entries = self.layout(room)
         if not viewport.collidepoint(pos):
             return False
@@ -1298,6 +1472,22 @@ class ItemPopup:
     def _button(self, screen, rect, label, selected=False):
         retro_button(screen, rect, label, self.font, selected)
 
+    def _draw_search(self, screen):
+        field = self.search_rect
+        pygame.draw.rect(screen, RETRO_LCD_DARK if self.search_focused else RETRO_DARK, field)
+        pygame.draw.rect(screen, RETRO_LCD if self.search_focused else RETRO_PAPER, field.inflate(-4, -4))
+        text = self._search_value()
+        x, y = field.x + 12, field.y + 5
+        width = self.font.size(text)[0]
+        if text and self.search_selected and not self.search_composition:
+            pygame.draw.rect(screen, (151, 173, 108), (x - 1, y, width + 2, self.font.get_height()))
+        self._write(screen, text or "품목 또는 테마 검색", x, y,
+                    RETRO_LCD_DARK if not text else RETRO_DARK)
+        if self.search_focused and pygame.time.get_ticks() % 950 < 560:
+            caret = x + width + 1
+            pygame.draw.line(screen, RETRO_DARK, (caret, y + 2), (caret, y + self.font.get_height() - 1))
+        retro_button(screen, self.clear_search_rect, "지우기", self.small)
+
     def _preview(self, screen, item, rect):
         if item["kind"] == "food":
             draw_food(screen, item["name"], (rect.x+36, rect.centery), 1.4)
@@ -1308,11 +1498,17 @@ class ItemPopup:
             return
         if item["kind"] == "house":
             path = next(h["town"] for h in HOUSES if h["key"] == item["key"])
+        elif item["kind"] == "computer":
+            path = pc_path(item["level"])
         else:
-            path = pc_path(item["level"]) if item["kind"] == "computer" else os.path.join("img", "furniture", item["folder"], item["style"], item["name"] + ".png")
+            path = item["image_path"]
         if path not in self.preview_cache:
             try:
                 spr = pygame.image.load(path).convert_alpha()
+                if item.get("folder") == "background":
+                    bounds = spr.get_bounding_rect(min_alpha=32)
+                    if bounds.width and bounds.height:
+                        spr = spr.subsurface(bounds)
                 scale = min(61 / max(1, spr.get_width()), 56 / max(1, spr.get_height()))
                 self.preview_cache[path] = pygame.transform.scale(spr, (max(1, round(spr.get_width() * scale)), max(1, round(spr.get_height() * scale))))
             except (OSError, pygame.error):
@@ -1329,7 +1525,7 @@ class ItemPopup:
         screen.blit(layer, (0, 0))
         retro_frame(screen, self.panel)
         pygame.draw.rect(screen, RETRO_HEADER, (self.panel.x+7, self.panel.y+7, self.panel.width-14, 48))
-        names = {"shop": "컴퓨터 상점", "furniture": "내 가구  |  보유한 가구 배치",
+        names = {"shop": "컴퓨터 상점", "furniture": "내 인테리어",
                  "fridge": "냉장고  |  구매한 음식 먹기"}
         self._write(screen, names[self.mode], self.panel.x + 27, self.panel.y + 15, RETRO_GOLD, self.heading)
         wallet = pygame.Rect(self.panel.right-295, self.panel.y+13, 233, 34)
@@ -1342,9 +1538,10 @@ class ItemPopup:
         if self.mode == "shop":
             for i, key in enumerate(SHOP_TABS):
                 self._button(screen, pygame.Rect(self.panel.x + 25 + i * 148, self.panel.y + 63, 138, 37), key, self.category == key)
-        if self.mode == "furniture" or (self.mode == "shop" and self.category == "가구"):
-            for i, key in enumerate(FurnitureShop.CATEGORIES):
-                self._button(screen, pygame.Rect(self.panel.x + 25 + i * 143, self.panel.y + 107, 135, 34), key, self.furniture_category == key)
+        for key, rect in self.interior_tabs():
+            self._button(screen, rect, key, self.furniture_category == key)
+        if self._shows_interior_search():
+            self._draw_search(screen)
         viewport, entries = self.layout(room)
         pygame.draw.rect(screen, RETRO_DARK, viewport.inflate(12, 12))
         pygame.draw.rect(screen, (226, 202, 153), viewport.inflate(6, 6))
@@ -1353,7 +1550,8 @@ class ItemPopup:
             owner = room.progress
             ident = furniture_id(item["name"], item["style"]) if item["kind"] == "furniture" else None
             owned = ident in owner.owned_furniture if ident is not None else False
-            selected = item["kind"] == "furniture" and room.furniture_choices.get(item["name"], "") == item["style"]
+            selected = (item["kind"] == "furniture" and item["can_place"]
+                        and room.furniture_choices.get(item["name"], "") == item["style"])
             active = (owned if self.mode == "shop" else selected) or (item["kind"] == "computer" and item["level"] == owner.computer_level)
             if item["kind"] == "outfit": active = item["name"] in owner.owned_outfits
             if item["kind"] == "house": active = item["key"] in owner.owned_houses
@@ -1394,6 +1592,8 @@ class ItemPopup:
                     action = "이전 레벨 구매 필요"
             else:
                 self._write(screen, f"{item['label']} / {item['style_label']}", rect.x + 76, rect.y + 10, font=self.font)
+                if not item["can_place"]:
+                    self._write(screen, "주택에서 배치", rect.x + 76, rect.y + 32, RETRO_LCD_DARK, self.small)
                 if self.mode == "shop":
                     action = "적용 중" if selected else ("보유 중" if owned else f"{item['price']:,}원 · 구매")
                 else:
@@ -1402,7 +1602,9 @@ class ItemPopup:
             self._write(screen, action, rect.x+80, rect.y+55, RETRO_GOLD, self.small)
         screen.set_clip(None)
         if not entries:
-            self._write(screen, "보유한 아이템이 없습니다. 상점에서 구매해 주세요.", viewport.x + 42, viewport.y + 50)
+            message = ("검색 결과가 없습니다." if self._shows_interior_search() and self._search_key(self._search_value())
+                       else "보유한 아이템이 없습니다. 상점에서 구매해 주세요.")
+            self._write(screen, message, viewport.x + 42, viewport.y + 50)
         hint = "마우스 휠로 목록 이동 | 구매 아이템은 save.json에 저장"
         pygame.draw.rect(screen, (210,180,132), (self.panel.x+15,self.panel.bottom-66,self.panel.width-30,54))
         self._write(screen, hint, self.panel.x + 25, self.panel.bottom - 59, RETRO_DARK, self.small)
@@ -1639,7 +1841,7 @@ class ChapterResearch(story_gui.CareerStoryUI if story_gui is not None else obje
 
 class ComputerDesktop:
     """게임 속 레트로 운영체제. 기존 상점 카테고리를 앱으로 직접 실행."""
-    APPS = (('음식','FOOD'),('의상','CLOTHES'),('가구','FURNITURE'),
+    APPS = (('음식','FOOD'),('의상','CLOTHES'),('인테리어','INTERIOR'),
             ('컴퓨터','PC SHOP'),('부동산','REAL ESTATE'),('연구하기','RESEARCH'))
     def __init__(self):
         self.font = pygame.font.SysFont('malgungothic',19,bold=True)
@@ -1680,7 +1882,7 @@ class ComputerDesktop:
             d.ellipse(s,ink,(2,13,28,15)); d.ellipse(s,cream,(3,14,26,12)); d.polygon(s,ink,[(6,22),(15,3),(26,22)]); d.polygon(s,(247,242,219),[(8,21),(15,6),(24,21)]); rect((56,94,65),(12,15,8,7))
         elif name=='의상':
             pts=[(3,8),(10,3),(13,7),(19,7),(22,3),(29,8),(26,16),(22,14),(22,29),(10,29),(10,14),(6,16)]; d.polygon(s,ink,pts); d.polygon(s,blue,[(5,9),(10,5),(13,9),(19,9),(22,5),(27,9),(25,13),(20,11),(20,27),(12,27),(12,11),(7,13)]); rect(cream,(14,9,4,5))
-        elif name=='가구':
+        elif name=='인테리어':
             rect(ink,(6,3,19,20)); rect(gold,(8,5,15,15)); rect(ink,(3,18,26,8)); rect((176,120,70),(5,19,22,5)); rect(ink,(6,25,3,5)); rect(ink,(23,25,3,5))
         elif name=='컴퓨터':
             rect(ink,(2,3,28,22)); rect(cream,(4,5,24,18)); rect((52,86,77),(7,7,18,13)); rect(green,(10,10,9,2)); rect(green,(10,14,12,2)); rect(ink,(12,25,8,3)); rect(cream,(7,28,18,3))
@@ -1895,6 +2097,9 @@ class Room:
         if ident not in self.progress.owned_furniture:
             self.notify("상점에서 먼저 구매해야 합니다.")
             return
+        if item["folder"] == "utilityroom" and item["name"] not in self.base_images:
+            self.notify("서재 가구는 주택에서 배치할 수 있습니다.")
+            return
         if self.change_furniture(item["folder"], item["name"], item["style"]):
             self.notify(f"{item['label']}({item['style_label']}) 적용 완료!")
         else:
@@ -2014,9 +2219,11 @@ class Room:
         apply_house(cfg)
         self.meal = None
         self.img_town, self.img_bg, self.base_images, self.img_front = self._cache[key]
-        self.bg_layers = self.bg_layers_cache[key]
+        self.bg_layers = self.bg_layers_cache[key].copy()
         self.img = self.base_images.copy()
         self.mirror = None
+        if "mirror" not in self.bg_layers:
+            self._apply_furniture("bathroom", "mirror", "")
         for folder, items in FurnitureShop.CATEGORIES.values():
             for _, name in items:
                 style = self.furniture_choices.get(name)
@@ -2032,12 +2239,32 @@ class Room:
         return True
 
     # === 가구 디자인 적용과 저장 시작 ===
+    def _apply_architecture(self, name, style):
+        paths = architecture_paths(HOUSE, name, style)
+        if not paths:
+            return False
+        base = self.base_images if name == "partition" else self.bg_layers_cache[HOUSE["key"]]
+        try:
+            replacements = {target: pygame.image.load(path).convert_alpha() if style else base[target]
+                            for target, path in paths.items()}
+        except (OSError, pygame.error):
+            return False
+        if name == "partition":
+            self.img.update(replacements)
+        else:
+            layers = dict(self.bg_layers, **replacements)
+            self.img_bg = compose_room_layers(layers)
+            self.bg_layers = layers
+        return True
+
     def _apply_furniture(self, folder, name, style):
-        if name == "mirror" and not style:
+        if name == "mirror" and not style and "mirror" in self.bg_layers:
             self.mirror = None
             return True
         if style not in {directory for directory, _ in FurnitureShop.STYLES}:
             return False
+        if folder == "background":
+            return self._apply_architecture(name, style)
         slot = "kitchen_b" if name == "kitchen" and "kitchen_b" in self.base_images else name
         if name != "mirror" and slot not in self.base_images:
             return False
@@ -2055,7 +2282,7 @@ class Room:
                 image = pygame.image.load(path).convert_alpha()
                 if target in HOUSE.get("flip", ()) or target == "kitchen_b":
                     image = pygame.transform.flip(image, True, False)
-                if target in self.base_images:
+                if target in self.base_images and folder != "utilityroom":
                     size = self.base_images[target].get_size()
                     if image.get_size() != size:
                         image = pygame.transform.scale(image, size)
@@ -2073,7 +2300,6 @@ class Room:
         previous_images = self.img.copy()
         if not self._apply_furniture(folder, name, style):
             return False
-        key = HOUSE["key"]
         self.furniture_choices[name] = style
         for target, image in self.img.items():
             if image is not previous_images[target]:

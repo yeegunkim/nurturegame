@@ -84,7 +84,7 @@ def _professor_run_award(game):
         # 승급과 같은 잠금 안에서 상금, 횟수, 최고 기록을 함께 반영한다.
         with career_state._file_lock():
             data = _read_save(path)
-            base_reward = game._professor_run_dodged // 5
+            base_reward = (game._professor_run_dodged // 10) * 10_000
             prize = int(round(base_reward * _reward_multiplier(data)))
             for key, increment in (("돈", prize), ("누적상금", prize), ("미니게임횟수", 1)):
                 data[key] = int(data.get(key, 0)) + increment
@@ -149,8 +149,6 @@ def _professor_run_finish(game):
 
 
 def _professor_run_assets(game):
-    if hasattr(game, "_professor_run_assets"):
-        return
     asset_dir = IMAGE_DIR
     try:
         intro = pygame.image.load(
@@ -171,7 +169,7 @@ def _professor_run_assets(game):
             for name in ("work_phone.png", "work_email.png", "admin_documents.png")
         ]
         game._professor_run_character_sprites = {}
-        for facing in ("down", "left", "right", "up"):
+        for facing in ("down", "left", "right"):
             for frame in range(3):
                 sprite = pygame.image.load(
                     str(CHARACTER_DIR / ("chara_%s_%d.png" % (facing, frame)))
@@ -182,7 +180,6 @@ def _professor_run_assets(game):
         game._professor_run_shadow = pygame.transform.smoothscale(shadow, (76, 24))
     except (FileNotFoundError, pygame.error) as exc:
         raise RuntimeError("교수님의 월급 루팡 이미지 파일을 불러올 수 없습니다: %s" % exc) from exc
-    game._professor_run_active = False
     game._professor_run_start_rect = pygame.Rect(W // 2 - 170, 535, 340, 52)
     game._professor_run_intro_exit_rect = pygame.Rect(W // 2 - 170, 593, 340, 52)
     game._professor_run_restart_rect = pygame.Rect(118, 488, 220, 76)
@@ -190,7 +187,6 @@ def _professor_run_assets(game):
     _professor_run_audio(game)
     _professor_run_load_record(game)
     _professor_run_reset(game)
-    game._professor_run_assets = True
 
 
 def _professor_run_reset(game):
@@ -213,7 +209,6 @@ def _professor_run_restart(game):
     _professor_run_stop_gameover(game)
     _professor_run_reset(game)
     game._professor_run_started = True
-    game._professor_run_last_tick = pygame.time.get_ticks()
     _professor_run_play(game, "start")
     if game._professor_run_bgm_channel is None:
         game._professor_run_bgm_channel = _professor_run_play(game, "bgm")
@@ -329,7 +324,6 @@ def _professor_run_draw_clock(game):
 
 
 def _professor_run_draw(game):
-    _professor_run_assets(game)
     if not game._professor_run_active:
         return
 
@@ -358,21 +352,9 @@ def _professor_run_draw(game):
                         if button[0].collidepoint(pygame.mouse.get_pos())), None)
         selected = hovered or game._professor_run_start_rect
         for rect, label in buttons:
-            text = game.f_l.render(label, True, (255, 246, 220))
-            text_x = rect.centerx - text.get_width() // 2 + 16
-            text_y = rect.centery - text.get_height() // 2
-            pixel_size = 2
-            pixelated = pygame.transform.scale(
-                pygame.transform.scale(
-                    text, (max(1, text.get_width() // pixel_size),
-                           max(1, text.get_height() // pixel_size))),
-                text.get_size())
-            outline = pygame.transform.scale(
-                pygame.transform.scale(
-                    game.f_l.render(label, True, (22, 27, 43)),
-                    (max(1, text.get_width() // pixel_size),
-                     max(1, text.get_height() // pixel_size))),
-                text.get_size())
+            pixelated, outline = game.button_labels[label]
+            text_x = rect.centerx - pixelated.get_width() // 2 + 16
+            text_y = rect.centery - pixelated.get_height() // 2
             for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
                 screen.blit(outline, (text_x + dx, text_y + dy))
             screen.blit(pixelated, (text_x, text_y))
@@ -392,73 +374,80 @@ def _professor_run_draw(game):
                                  (arrow_x + 8, arrow_y - 4, 12, 4))
         return
 
+    if game._professor_run_over:
+        _professor_run_draw_result(game)
+        return
+
     now = pygame.time.get_ticks()
     dt = game._professor_run_frame_dt
     game._professor_run_frame_dt = 0.0
     keys = pygame.key.get_pressed()
-    moving_left = bool(keys[pygame.K_LEFT] or keys[pygame.K_a]) and not game._professor_run_over
-    moving_right = bool(keys[pygame.K_RIGHT] or keys[pygame.K_d]) and not game._professor_run_over
-    if not game._professor_run_over:
-        game._professor_run_elapsed += dt
-        if moving_left:
-            game._professor_run_player_x -= 330 * dt
-        if moving_right:
-            game._professor_run_player_x += 330 * dt
-        game._professor_run_player_x = max(80, min(W - 80, game._professor_run_player_x))
+    moving_left = bool(keys[pygame.K_LEFT] or keys[pygame.K_a])
+    moving_right = bool(keys[pygame.K_RIGHT] or keys[pygame.K_d])
+    game._professor_run_elapsed += dt
+    if moving_left:
+        game._professor_run_player_x -= 330 * dt
+    if moving_right:
+        game._professor_run_player_x += 330 * dt
+    game._professor_run_player_x = max(80, min(W - 80, game._professor_run_player_x))
 
-        difficulty_level = int(game._professor_run_elapsed // 30)
-        if difficulty_level > game._professor_run_difficulty_level:
-            game._professor_run_difficulty_level = difficulty_level
-            game._professor_run_difficulty_notice_until = game._professor_run_elapsed + 3.0
+    difficulty_level = int(game._professor_run_elapsed // 30)
+    if difficulty_level > game._professor_run_difficulty_level:
+        game._professor_run_difficulty_level = difficulty_level
+        game._professor_run_difficulty_notice_until = game._professor_run_elapsed + 3.0
 
-        game._professor_run_spawn -= dt
-        if game._professor_run_spawn <= 0:
-            difficulty = game._professor_run_difficulty_level
-            if not game._professor_run_hazard_batch:
-                batch_size = 2 + difficulty
-                hazard_indices = random.choices(
-                    range(len(game._professor_run_hazards)), k=batch_size)
-                if (len(game._professor_run_hazards) > 1
-                        and hazard_indices[0] == game._professor_run_last_hazard_index):
-                    alternatives = [index for index in range(len(game._professor_run_hazards))
-                                    if index != game._professor_run_last_hazard_index]
-                    hazard_indices[0] = random.choice(alternatives)
-                game._professor_run_hazard_batch = hazard_indices
-            image_index = game._professor_run_hazard_batch.pop(0)
-            game._professor_run_last_hazard_index = image_index
-            image = game._professor_run_hazards[image_index]
-            size = random.randint(54, 72)
-            image = pygame.transform.smoothscale(image, (size, size))
-            x = random.uniform(75, W - 75)
-            speed = random.uniform(280, 320) + difficulty * 120
-            game._professor_run_items.append([image, x, -size, size, speed])
-            _professor_run_play(game, "drop")
-            if game._professor_run_hazard_batch:
-                game._professor_run_spawn = max(
-                    0.12, random.uniform(0.25, 0.4) - difficulty * 0.01)
-            else:
-                game._professor_run_spawn = max(
-                    0.25, random.uniform(0.7, 1.0) - difficulty * 0.03)
+    game._professor_run_spawn -= dt
+    if game._professor_run_spawn <= 0:
+        difficulty = game._professor_run_difficulty_level
+        if not game._professor_run_hazard_batch:
+            batch_size = 2 + difficulty
+            hazard_indices = random.choices(
+                range(len(game._professor_run_hazards)), k=batch_size)
+            if (len(game._professor_run_hazards) > 1
+                    and hazard_indices[0] == game._professor_run_last_hazard_index):
+                alternatives = [index for index in range(len(game._professor_run_hazards))
+                                if index != game._professor_run_last_hazard_index]
+                hazard_indices[0] = random.choice(alternatives)
+            game._professor_run_hazard_batch = hazard_indices
+        image_index = game._professor_run_hazard_batch.pop(0)
+        game._professor_run_last_hazard_index = image_index
+        image = game._professor_run_hazards[image_index]
+        size = random.randint(54, 72)
+        image = pygame.transform.smoothscale(image, (size, size))
+        x = random.uniform(75, W - 75)
+        speed = random.uniform(280, 320) + difficulty * 120
+        game._professor_run_items.append([image, x, -size, size, speed])
+        _professor_run_play(game, "drop")
+        if game._professor_run_hazard_batch:
+            game._professor_run_spawn = max(
+                0.12, random.uniform(0.25, 0.4) - difficulty * 0.01)
+        else:
+            game._professor_run_spawn = max(
+                0.25, random.uniform(0.7, 1.0) - difficulty * 0.03)
 
-        player_rect = pygame.Rect(int(game._professor_run_player_x - 33),
-                                  H - 178, 66, 100)
-        remaining = []
-        for item in game._professor_run_items:
-            item[2] += item[4] * dt
-            hazard_rect = pygame.Rect(int(item[1] - item[3] / 2), int(item[2]),
-                                      item[3], item[3])
-            if not game._professor_run_over and hazard_rect.colliderect(player_rect):
-                _professor_run_play(game, "hit")
-                game._professor_run_lives -= 1
-                if game._professor_run_lives <= 0:
-                    _professor_run_finish(game)
-            elif item[2] < player_rect.bottom:
-                remaining.append(item)
-            elif not game._professor_run_over:
-                game._professor_run_dodged += 1
-                if game._professor_run_dodged % 10 == 0:
-                    _professor_run_play(game, "score")
-        game._professor_run_items = remaining
+    player_rect = pygame.Rect(int(game._professor_run_player_x - 33),
+                              H - 178, 66, 100)
+    remaining = []
+    for item in game._professor_run_items:
+        item[2] += item[4] * dt
+        hazard_rect = pygame.Rect(int(item[1] - item[3] / 2), int(item[2]),
+                                  item[3], item[3])
+        if not game._professor_run_over and hazard_rect.colliderect(player_rect):
+            _professor_run_play(game, "hit")
+            game._professor_run_lives -= 1
+            if game._professor_run_lives <= 0:
+                _professor_run_finish(game)
+        elif item[2] < player_rect.bottom:
+            remaining.append(item)
+        elif not game._professor_run_over:
+            game._professor_run_dodged += 1
+            if game._professor_run_dodged % 10 == 0:
+                _professor_run_play(game, "score")
+    game._professor_run_items = remaining
+
+    if game._professor_run_over:
+        _professor_run_draw_result(game)
+        return
 
     screen = game.screen
     _professor_run_draw_background(game)
@@ -492,7 +481,7 @@ def _professor_run_draw(game):
     help_text = game.f_s.render("좌우 이동: ← → 또는 A / D", True,
                                 (255, 255, 255))
     screen.blit(help_text, help_text.get_rect(center=(W // 2, H - 24)))
-    game.styled_button(game.game_back_rect, "나가기", (91, 142, 168), font=game.f_s)
+    game.styled_button(game.game_back_rect, "나가기", (91, 142, 168))
     if game._professor_run_elapsed < game._professor_run_difficulty_notice_until:
         notice_panel = pygame.Rect(W // 2 - 255, 145, 510, 86)
         pulse = 0.82 + 0.18 * math.sin(now / 90.0)
@@ -511,51 +500,45 @@ def _professor_run_draw(game):
         notice_detail = game.f_s.render(notice_message, True, (255, 238, 220))
         screen.blit(notice_detail, notice_detail.get_rect(
             center=(notice_panel.centerx, notice_panel.y + 63)))
-    if game._professor_run_over:
-        screen.blit(game._professor_run_gameover_background, (0, 0))
-        prize = game._professor_run_prize
-        reward_label = "상금 저장 실패" if prize is None else f"상금 +{prize:,}원"
-        reward = game.f_m.render(
-            f"피한 업무 {game._professor_run_dodged}개 · {reward_label}",
-            True, (255, 244, 205))
-        reward_rect = reward.get_rect(center=(W // 2, 455))
-        reward_panel = reward_rect.inflate(40, 16)
-        pygame.draw.rect(screen, (20, 28, 48), reward_panel)
-        pygame.draw.rect(screen, (224, 190, 111), reward_panel, 2)
-        screen.blit(reward, reward_rect)
 
-        buttons = (
-            (game._professor_run_restart_rect, "다시 시작",
-             (247, 205, 103), (111, 77, 42)),
-            (game._professor_run_end_rect, "게임 종료",
-             (154, 190, 225), (53, 73, 110)),
-        )
-        hovered = next((button[0] for button in buttons
-                        if button[0].collidepoint(pygame.mouse.get_pos())), None)
-        for rect, label, light, dark in buttons:
-            shadow = rect.move(0, 7)
-            pygame.draw.rect(screen, (18, 24, 39), shadow)
-            pygame.draw.rect(screen, dark, rect)
-            pygame.draw.rect(screen, light, rect, 4)
-            pygame.draw.rect(screen, (29, 34, 50), rect.inflate(-12, -12), 3)
-            pygame.draw.rect(screen, light,
-                             (rect.x + 9, rect.y + 8, rect.width - 18, 5))
-            label_font = game.f_l.render(label, True, (255, 242, 205))
-            small_size = (max(1, label_font.get_width() // 2),
-                          max(1, label_font.get_height() // 2))
-            pixel_label = pygame.transform.scale(
-                pygame.transform.scale(label_font, small_size), label_font.get_size())
-            text_rect = pixel_label.get_rect(center=rect.center)
-            outline = pygame.transform.scale(
-                pygame.transform.scale(
-                    game.f_l.render(label, True, (20, 25, 39)), small_size),
-                label_font.get_size())
-            for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
-                screen.blit(outline, text_rect.move(dx, dy))
-            screen.blit(pixel_label, text_rect)
-            if rect == hovered:
-                pygame.draw.rect(screen, (255, 255, 231),
-                                 (rect.x + 9, rect.y + 8, rect.width - 18, 5))
+def _professor_run_draw_result(game):
+    screen = game.screen
+    screen.blit(game._professor_run_gameover_background, (0, 0))
+    prize = game._professor_run_prize
+    reward_label = "상금 저장 실패" if prize is None else f"상금 +{prize:,}원"
+    reward = game.f_m.render(
+        f"피한 업무 {game._professor_run_dodged}개 · {reward_label}",
+        True, (255, 244, 205))
+    reward_rect = reward.get_rect(center=(W // 2, 455))
+    reward_panel = reward_rect.inflate(40, 16)
+    pygame.draw.rect(screen, (20, 28, 48), reward_panel)
+    pygame.draw.rect(screen, (224, 190, 111), reward_panel, 2)
+    screen.blit(reward, reward_rect)
+
+    buttons = (
+        (game._professor_run_restart_rect, "다시 시작", (247, 205, 103), (111, 77, 42)),
+        (game._professor_run_end_rect, "게임 종료", (154, 190, 225), (53, 73, 110)),
+    )
+    mouse = pygame.mouse.get_pos()
+    for rect, label, light, dark in buttons:
+        pygame.draw.rect(screen, (18, 24, 39), rect.move(0, 7))
+        pygame.draw.rect(screen, dark, rect)
+        pygame.draw.rect(screen, light, rect, 4)
+        pygame.draw.rect(screen, (29, 34, 50), rect.inflate(-12, -12), 3)
+        shine = (255, 255, 231) if rect.collidepoint(mouse) else light
+        pygame.draw.rect(screen, shine, (rect.x + 9, rect.y + 8, rect.width - 18, 5))
+        pixel_label, outline = game.button_labels[label]
+        text_rect = pixel_label.get_rect(center=rect.center)
+        for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
+            screen.blit(outline, text_rect.move(dx, dy))
+        screen.blit(pixel_label, text_rect)
+
+
+def _pixel_button_label(font, label, foreground, outline):
+    text = font.render(label, True, foreground)
+    small = (max(1, text.get_width() // 2), max(1, text.get_height() // 2))
+    return tuple(pygame.transform.scale(pygame.transform.scale(layer, small), text.get_size())
+                 for layer in (text, font.render(label, True, outline)))
 
 
 def _professor_run_font(size):
@@ -573,6 +556,12 @@ class Game:
         self.f_s = _professor_run_font(22)
         self.f_m = _professor_run_font(28)
         self.f_l = _professor_run_font(34)
+        self.button_labels = {
+            **{label: _pixel_button_label(self.f_l, label, (255, 246, 220), (22, 27, 43))
+               for label in ("게임 시작", "나가기")},
+            **{label: _pixel_button_label(self.f_l, label, (255, 242, 205), (20, 25, 39))
+               for label in ("다시 시작", "게임 종료")},
+        }
         self.game_back_rect = pygame.Rect(W - 130, 66, 112, 42)
         self._professor_run_out_channel = None
         self._professor_run_frame_dt = 0.0
@@ -586,11 +575,11 @@ class Game:
     def update(self, dt):
         self._professor_run_frame_dt = min(max(dt, 0.0), 0.05)
 
-    def styled_button(self, rect, label, color, font=None):
+    def styled_button(self, rect, label, color):
         pygame.draw.rect(self.screen, (23, 29, 45), rect.move(0, 4), border_radius=10)
         pygame.draw.rect(self.screen, color, rect, border_radius=10)
         pygame.draw.rect(self.screen, (238, 224, 190), rect, 2, border_radius=10)
-        text = (font or self.f_s).render(label, True, (255, 248, 229))
+        text = self.f_s.render(label, True, (255, 248, 229))
         self.screen.blit(text, text.get_rect(center=rect.center))
 
     def draw(self):
