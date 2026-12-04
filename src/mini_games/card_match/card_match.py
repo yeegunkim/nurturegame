@@ -816,6 +816,11 @@ class Game:
             self.text(labels[name], self.f_m, (255, 255, 255), center=rect.center)
 
     def draw(self):
+        """화면 전체 + 마우스 커서.  메인 게임(MyLittleProfessor)은 game.draw() 만 부르므로 커서도 여기서 그림"""
+        self.draw_scene()
+        self.draw_cursor()
+
+    def draw_scene(self):
         s, L = self.screen, self.L
         s.blit(self.ui["bg"], (0, 0))
         if self.state == "intro":
@@ -905,8 +910,7 @@ def main():
             elif not game.handle(e):
                 running = False
         game.update(dt)
-        game.draw()
-        game.draw_cursor()                                    # 모든 화면 위에 마우스 커서 그림
+        game.draw()                                           # 화면 + 마우스 커서
         pygame.display.flip()
     pygame.quit()
     sys.exit()
