@@ -1,7 +1,8 @@
-
 # -*- coding: utf-8 -*-
 
+import json
 import math
+import os
 import random
 from pathlib import Path
 import pygame
@@ -13,6 +14,62 @@ H = 720
 
 BASE_DIR = Path(__file__).resolve().parent
 
+# src/mini_games/pingpong/pingpong.py -> src/career/professor_save.json
+SAVE_PATH = BASE_DIR.parents[1] / "career" / "professor_save.json"
+
+# 기본 게임머니 범위 (게임오버 때 지급, 직책 배율 적용)
+BASE_MONEY_MIN = 10000
+BASE_MONEY_MAX = 20000
+
+# 위에서부터 먼저 일치하는 항목을 사용 (일본진출을 교수보다 먼저 검사)
+RANK_MULTIPLIERS = [
+    ("일본", 10000),
+    ("교수", 1000),
+    ("박사", 100),
+    ("석사", 10),
+]
+
+
+def load_save():
+    """저장 파일을 읽는다. 실패하면 None."""
+    try:
+        with open(SAVE_PATH, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def add_money(amount):
+    """저장 파일의 돈과 누적상금을 올린다. 성공하면 True."""
+    data = load_save()
+
+    # 파일을 못 읽었으면 덮어쓰지 않는다
+    if data is None:
+        return False
+
+    temp_path = SAVE_PATH.with_name(SAVE_PATH.name + ".tmp")
+
+    try:
+        data["돈"] = int(data.get("돈", 0)) + amount
+        data["누적상금"] = int(data.get("누적상금", 0)) + amount
+
+        with open(temp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+        os.replace(temp_path, SAVE_PATH)
+        return True
+
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def multiplier_for(rank):
+    for keyword, multiplier in RANK_MULTIPLIERS:
+        if keyword in rank:
+            return multiplier
+    return 1
+
 
 class Game:
 
@@ -22,12 +79,8 @@ class Game:
 
         self.font = pygame.font.SysFont("malgungothic", 23)
         self.small_font = pygame.font.SysFont("malgungothic", 17)
-        self.title_font = pygame.font.SysFont(
-            "malgungothic", 42, bold=True
-        )
-        self.big_font = pygame.font.SysFont(
-            "malgungothic", 58, bold=True
-        )
+        self.title_font = pygame.font.SysFont("malgungothic", 42, bold=True)
+        self.big_font = pygame.font.SysFont("malgungothic", 58, bold=True)
 
         self.professor = self.load_image("professor_pixel.png")
         self.background = self.load_image(
@@ -47,8 +100,11 @@ class Game:
         self.intro_duration = 14.0
         self.state = "intro"
 
-        self.coins = 0
+        self.coins = 0          # 이 미니게임에서 번 총금액(원)
+        self.unsaved_money = 0  # 아직 저장하지 못한 금액
+        self.save_failed = False
 
+        self.load_rank()
         self.reset_round()
 
     def load_image(self, filename, size=None):
@@ -68,9 +124,40 @@ class Game:
         except (pygame.error, OSError):
             return None
 
+    # ----- 직책 / 보상 -----
+
+    def load_rank(self):
+        data = load_save()
+        self.save_failed = data is None
+        self.rank = str((data or {}).get("직책", "학부생"))
+        self.multiplier = multiplier_for(self.rank)
+
+    def reward_per_hit(self):
+        base = 30 if self.level == 1 else 50
+        return base * self.multiplier
+
+    def give_money(self, amount):
+        self.coins += amount
+        self.round_money += amount
+        self.unsaved_money += amount
+        self.save_money()
+
+    def save_money(self):
+        if self.unsaved_money <= 0:
+            return
+
+        if add_money(self.unsaved_money):
+            self.unsaved_money = 0
+            self.save_failed = False
+        else:
+            # 다음 보상 때 다시 시도
+            self.save_failed = True
+
     def reset_round(self):
         self.score = 0
         self.level = 1
+        self.round_money = 0
+        self.base_bonus = 0
 
         self.paddle = pygame.Rect(
             self.width // 2 - 95,
@@ -100,6 +187,8 @@ class Game:
         self.retry_popup_color = (255, 55, 55)
 
     def start_game(self):
+        self.save_money()
+        self.load_rank()
         self.reset_round()
         self.state = "playing"
 
@@ -112,34 +201,23 @@ class Game:
         if event.type == pygame.KEYDOWN:
 
             if event.key == pygame.K_ESCAPE:
+                self.save_money()
                 return False
 
             if self.state == "intro":
-
                 if event.key in (pygame.K_SPACE, pygame.K_RETURN):
                     self.state = "ready"
 
             elif self.state == "ready":
-
                 if event.key in (pygame.K_SPACE, pygame.K_RETURN):
                     self.start_game()
 
-            elif self.state == "playing":
-
-                pass
-
             elif self.state == "paused":
-
                 if event.key in (pygame.K_SPACE, pygame.K_RETURN):
                     self.state = "playing"
 
             elif self.state == "gameover":
-
-                if event.key in (
-                    pygame.K_r,
-                    pygame.K_SPACE,
-                    pygame.K_RETURN
-                ):
+                if event.key in (pygame.K_r, pygame.K_SPACE, pygame.K_RETURN):
                     self.start_game()
 
         elif event.type == pygame.MOUSEBUTTONDOWN:
@@ -149,10 +227,7 @@ class Game:
                 if self.state == "intro":
                     self.state = "ready"
 
-                elif self.state == "ready":
-                    self.start_game()
-
-                elif self.state == "gameover":
+                elif self.state in ("ready", "gameover"):
                     self.start_game()
 
                 elif self.state == "paused":
@@ -213,9 +288,7 @@ class Game:
 
         self.notice_timer = max(0, self.notice_timer - dt)
         self.level_flash = max(0, self.level_flash - dt)
-        self.retry_popup_timer = max(
-            0, self.retry_popup_timer - dt
-        )
+        self.retry_popup_timer = max(0, self.retry_popup_timer - dt)
 
         if self.state != "playing":
             return
@@ -238,41 +311,20 @@ class Game:
 
         # 좌우 벽 충돌
         if self.ball_x < radius:
-
             self.ball_x = radius
             self.ball_vx = abs(self.ball_vx)
-
-            self.add_particles(
-                self.ball_x,
-                self.ball_y,
-                (130, 210, 255),
-                7
-            )
+            self.add_particles(self.ball_x, self.ball_y, (130, 210, 255), 7)
 
         elif self.ball_x > self.width - radius:
-
             self.ball_x = self.width - radius
             self.ball_vx = -abs(self.ball_vx)
-
-            self.add_particles(
-                self.ball_x,
-                self.ball_y,
-                (130, 210, 255),
-                7
-            )
+            self.add_particles(self.ball_x, self.ball_y, (130, 210, 255), 7)
 
         # 천장 충돌
         if self.ball_y < 70 + radius:
-
             self.ball_y = 70 + radius
             self.ball_vy = abs(self.ball_vy)
-
-            self.add_particles(
-                self.ball_x,
-                self.ball_y,
-                (255, 220, 120),
-                7
-            )
+            self.add_particles(self.ball_x, self.ball_y, (255, 220, 120), 7)
 
         ball_rect = pygame.Rect(
             int(self.ball_x - radius),
@@ -290,27 +342,18 @@ class Game:
                 self.ball_x - self.paddle.centerx
             ) / (self.paddle.width / 2)
 
-            hit_position = max(
-                -0.85,
-                min(0.85, hit_position)
-            )
+            hit_position = max(-0.85, min(0.85, hit_position))
 
             speed = min(
                 self.max_speed,
-                math.hypot(
-                    self.ball_vx,
-                    self.ball_vy
-                ) * self.bounce_multiplier
+                math.hypot(self.ball_vx, self.ball_vy) * self.bounce_multiplier
             )
 
             self.ball_vx = hit_position * speed
-
-            self.ball_vy = -math.sqrt(
-                max(1, speed ** 2 - self.ball_vx ** 2)
-            )
+            self.ball_vy = -math.sqrt(max(1, speed ** 2 - self.ball_vx ** 2))
 
             self.score += 1
-            self.coins += 1
+            self.give_money(self.reward_per_hit())
 
             retry_messages = [
                 "과제 제출 다시!",
@@ -341,12 +384,7 @@ class Game:
 
             self.retry_popup_timer = 1.05
 
-            self.add_particles(
-                self.ball_x,
-                self.paddle.top,
-                (255, 220, 80),
-                20
-            )
+            self.add_particles(self.ball_x, self.paddle.top, (255, 220, 80), 20)
 
             self.notice = random.choice([
                 "형식이 틀렸네!",
@@ -368,26 +406,18 @@ class Game:
 
                 speed = min(
                     self.max_speed,
-                    math.hypot(
-                        self.ball_vx,
-                        self.ball_vy
-                    ) * self.level_multiplier
+                    math.hypot(self.ball_vx, self.ball_vy)
+                    * self.level_multiplier
                 )
 
-                angle = math.atan2(
-                    self.ball_vy,
-                    self.ball_vx
-                )
+                angle = math.atan2(self.ball_vy, self.ball_vx)
 
                 self.ball_vx = math.cos(angle) * speed
                 self.ball_vy = math.sin(angle) * speed
 
                 self.level_flash = 1.3
 
-                self.notice = (
-                    f"재제출 압박 증가! 난이도 {self.level}"
-                )
-
+                self.notice = f"재제출 압박 증가! 난이도 {self.level}"
                 self.notice_timer = 2.0
 
                 self.add_particles(
@@ -401,6 +431,12 @@ class Game:
         if self.ball_y - radius > self.height:
 
             self.state = "gameover"
+
+            # 기본 게임머니 (한 판에 한 번)
+            self.base_bonus = random.randint(
+                BASE_MONEY_MIN, BASE_MONEY_MAX
+            ) * self.multiplier
+            self.give_money(self.base_bonus)
 
             self.add_particles(
                 self.ball_x,
@@ -442,24 +478,14 @@ class Game:
                 )
 
                 for wx in range(x + 20, x + 130, 35):
-
-                    for wy in range(
-                        self.height - 310,
-                        self.height - 40,
-                        48
-                    ):
-
+                    for wy in range(self.height - 310, self.height - 40, 48):
                         pygame.draw.rect(
                             self.screen,
                             (105, 140, 165),
                             (wx, wy, 13, 18)
                         )
 
-        pygame.draw.rect(
-            self.screen,
-            (8, 14, 27),
-            (0, 0, self.width, 58)
-        )
+        pygame.draw.rect(self.screen, (8, 14, 27), (0, 0, self.width, 58))
 
         pygame.draw.line(
             self.screen,
@@ -473,27 +499,9 @@ class Game:
 
         r = self.paddle
 
-        pygame.draw.rect(
-            self.screen,
-            (0, 0, 0),
-            r.move(0, 4),
-            border_radius=6
-        )
-
-        pygame.draw.rect(
-            self.screen,
-            (248, 245, 226),
-            r,
-            border_radius=6
-        )
-
-        pygame.draw.rect(
-            self.screen,
-            (170, 165, 145),
-            r,
-            2,
-            border_radius=6
-        )
+        pygame.draw.rect(self.screen, (0, 0, 0), r.move(0, 4), border_radius=6)
+        pygame.draw.rect(self.screen, (248, 245, 226), r, border_radius=6)
+        pygame.draw.rect(self.screen, (170, 165, 145), r, 2, border_radius=6)
 
         pygame.draw.line(
             self.screen,
@@ -503,12 +511,7 @@ class Game:
             2
         )
 
-        stamp = pygame.Rect(
-            r.right - 43,
-            r.y + 4,
-            34,
-            19
-        )
+        stamp = pygame.Rect(r.right - 43, r.y + 4, 34, 19)
 
         pygame.draw.rect(
             self.screen,
@@ -518,11 +521,7 @@ class Game:
             border_radius=3
         )
 
-        stamp_text = self.small_font.render(
-            "A+",
-            True,
-            (190, 45, 48)
-        )
+        stamp_text = self.small_font.render("A+", True, (190, 45, 48))
 
         self.screen.blit(
             stamp_text,
@@ -533,31 +532,18 @@ class Game:
             "malgungothic",
             13,
             bold=True
-        ).render(
-            "과제 재제출 서류",
-            True,
-            (65, 65, 65)
-        )
+        ).render("과제 재제출 서류", True, (65, 65, 65))
 
-        self.screen.blit(
-            label,
-            (r.x + 10, r.y + 9)
-        )
+        self.screen.blit(label, (r.x + 10, r.y + 9))
 
     def draw_ball(self):
 
         if self.professor:
 
-            character = pygame.transform.scale(
-                self.professor,
-                (58, 58)
-            )
+            character = pygame.transform.scale(self.professor, (58, 58))
 
             rect = character.get_rect(
-                center=(
-                    int(self.ball_x),
-                    int(self.ball_y)
-                )
+                center=(int(self.ball_x), int(self.ball_y))
             )
 
             self.screen.blit(character, rect)
@@ -585,34 +571,21 @@ class Game:
     def draw_hud(self):
 
         score = self.title_font.render(
-            f"점수 {self.score}",
-            True,
-            (255, 255, 255)
+            f"점수 {self.score}", True, (255, 255, 255)
         )
 
         level = self.font.render(
-            f"난이도 {self.level}",
-            True,
-            (255, 220, 125)
+            f"난이도 {self.level}", True, (255, 220, 125)
         )
 
         coin = self.font.render(
-            f"코인: {self.coins}",
-            True,
-            (255, 220, 65)
+            f"획득: {self.coins:,}원", True, (255, 220, 65)
         )
 
         self.screen.blit(score, (22, 7))
 
-        self.screen.blit(
-            level,
-            (self.width - level.get_width() - 24, 8)
-        )
-
-        self.screen.blit(
-            coin,
-            (self.width - coin.get_width() - 24, 34)
-        )
+        self.screen.blit(level, (self.width - level.get_width() - 24, 8))
+        self.screen.blit(coin, (self.width - coin.get_width() - 24, 34))
 
         help_text = self.small_font.render(
             "← → 또는 마우스로 이동   |   ESC 방으로 돌아가기",
@@ -622,10 +595,24 @@ class Game:
 
         self.screen.blit(
             help_text,
-            help_text.get_rect(
-                center=(self.width // 2, 30)
-            )
+            help_text.get_rect(center=(self.width // 2, 30))
         )
+
+        rank_text = self.small_font.render(
+            f"직책: {self.rank} (보상 x{self.multiplier:,})",
+            True,
+            (220, 230, 245)
+        )
+
+        self.screen.blit(rank_text, (22, 66))
+
+        if self.save_failed:
+
+            error = self.small_font.render(
+                "저장 파일 연동 실패", True, (255, 100, 100)
+            )
+
+            self.screen.blit(error, (22, 90))
 
     def draw_retry_popup(self):
 
@@ -638,18 +625,12 @@ class Game:
         font_size = int(54 * scale)
 
         popup_font = pygame.font.SysFont(
-            "malgungothic",
-            font_size,
-            bold=True
+            "malgungothic", font_size, bold=True
         )
 
         text = self.retry_popup_text
 
-        main = popup_font.render(
-            text,
-            True,
-            self.retry_popup_color
-        )
+        main = popup_font.render(text, True, self.retry_popup_color)
 
         max_width = self.width - 90
 
@@ -661,39 +642,19 @@ class Game:
             )
 
             popup_font = pygame.font.SysFont(
-                "malgungothic",
-                fit_size,
-                bold=True
+                "malgungothic", fit_size, bold=True
             )
 
-            main = popup_font.render(
-                text,
-                True,
-                self.retry_popup_color
-            )
+            main = popup_font.render(text, True, self.retry_popup_color)
 
-        outline = popup_font.render(
-            text,
-            True,
-            (255, 235, 120)
-        )
+        outline = popup_font.render(text, True, (255, 235, 120))
+        shadow = popup_font.render(text, True, (15, 10, 20))
 
-        shadow = popup_font.render(
-            text,
-            True,
-            (15, 10, 20)
-        )
-
-        center = (
-            self.width // 2,
-            self.height // 2 - 38
-        )
+        center = (self.width // 2, self.height // 2 - 38)
 
         self.screen.blit(
             shadow,
-            shadow.get_rect(
-                center=(center[0] + 5, center[1] + 7)
-            )
+            shadow.get_rect(center=(center[0] + 5, center[1] + 7))
         )
 
         outline_rect = outline.get_rect(center=center)
@@ -702,16 +663,9 @@ class Game:
             (-3, 0), (3, 0), (0, -3), (0, 3),
             (-2, -2), (2, 2), (-2, 2), (2, -2)
         ]:
+            self.screen.blit(outline, outline_rect.move(dx, dy))
 
-            self.screen.blit(
-                outline,
-                outline_rect.move(dx, dy)
-            )
-
-        self.screen.blit(
-            main,
-            main.get_rect(center=center)
-        )
+        self.screen.blit(main, main.get_rect(center=center))
 
         sparkle_colors = [
             (255, 230, 80),
@@ -737,26 +691,13 @@ class Game:
 
         self.draw_background()
 
-        scene = min(
-            4,
-            int(self.intro_time / (self.intro_duration / 5))
-        )
+        scene = min(4, int(self.intro_time / (self.intro_duration / 5)))
 
         title, message = self.intro_lines[scene]
 
-        desk = pygame.Rect(
-            80,
-            self.height - 205,
-            self.width - 160,
-            115
-        )
+        desk = pygame.Rect(80, self.height - 205, self.width - 160, 115)
 
-        pygame.draw.rect(
-            self.screen,
-            (83, 57, 47),
-            desk,
-            border_radius=10
-        )
+        pygame.draw.rect(self.screen, (83, 57, 47), desk, border_radius=10)
 
         # 과제 서류
         for i in range(4):
@@ -795,10 +736,7 @@ class Game:
             # F 도장 애니메이션
             if i == 3 and self.intro_time > 5.6:
 
-                stamp_progress = min(
-                    1.0,
-                    (self.intro_time - 5.6) / 0.75
-                )
+                stamp_progress = min(1.0, (self.intro_time - 5.6) / 0.75)
 
                 stamp_scale = 0.45 + 0.55 * stamp_progress
 
@@ -810,12 +748,7 @@ class Game:
                     pygame.SRCALPHA
                 )
 
-                stamp_border = pygame.Rect(
-                    2,
-                    2,
-                    stamp_w - 4,
-                    stamp_h - 4
-                )
+                stamp_border = pygame.Rect(2, 2, stamp_w - 4, stamp_h - 4)
 
                 pygame.draw.rect(
                     stamp_surface,
@@ -831,26 +764,16 @@ class Game:
                     bold=True
                 )
 
-                f_text = f_font.render(
-                    "F",
-                    True,
-                    (195, 25, 35)
-                )
+                f_text = f_font.render("F", True, (195, 25, 35))
 
                 stamp_surface.blit(
                     f_text,
                     f_text.get_rect(
-                        center=(
-                            stamp_w // 2,
-                            stamp_h // 2 - 5
-                        )
+                        center=(stamp_w // 2, stamp_h // 2 - 5)
                     )
                 )
 
-                rotated_stamp = pygame.transform.rotate(
-                    stamp_surface,
-                    -12
-                )
+                rotated_stamp = pygame.transform.rotate(stamp_surface, -12)
 
                 rotated_stamp.set_alpha(
                     int(255 * min(1.0, stamp_progress * 1.4))
@@ -863,29 +786,13 @@ class Game:
 
         if self.professor:
 
-            prof = pygame.transform.scale(
-                self.professor,
-                (110, 110)
-            )
+            prof = pygame.transform.scale(self.professor, (110, 110))
 
-            self.screen.blit(
-                prof,
-                (self.width - 245, self.height - 390)
-            )
+            self.screen.blit(prof, (self.width - 245, self.height - 390))
 
-        panel = pygame.Rect(
-            55,
-            self.height - 125,
-            self.width - 110,
-            100
-        )
+        panel = pygame.Rect(55, self.height - 125, self.width - 110, 100)
 
-        pygame.draw.rect(
-            self.screen,
-            (7, 12, 25),
-            panel,
-            border_radius=10
-        )
+        pygame.draw.rect(self.screen, (7, 12, 25), panel, border_radius=10)
 
         pygame.draw.rect(
             self.screen,
@@ -901,21 +808,10 @@ class Game:
             (255, 105, 105) if scene >= 2 else (255, 220, 130)
         )
 
-        body = self.small_font.render(
-            message,
-            True,
-            (245, 245, 245)
-        )
+        body = self.small_font.render(message, True, (245, 245, 245))
 
-        self.screen.blit(
-            heading,
-            (panel.x + 22, panel.y + 10)
-        )
-
-        self.screen.blit(
-            body,
-            (panel.x + 24, panel.y + 62)
-        )
+        self.screen.blit(heading, (panel.x + 22, panel.y + 10))
+        self.screen.blit(body, (panel.x + 24, panel.y + 62))
 
         hint = self.small_font.render(
             "SPACE 또는 클릭: 스토리 건너뛰기   |   ESC: 방으로 돌아가기",
@@ -923,15 +819,9 @@ class Game:
             (230, 230, 240)
         )
 
-        self.screen.blit(
-            hint,
-            (self.width - hint.get_width() - 20, 72)
-        )
+        self.screen.blit(hint, (self.width - hint.get_width() - 20, 72))
 
-        progress = min(
-            1,
-            self.intro_time / self.intro_duration
-        )
+        progress = min(1, self.intro_time / self.intro_duration)
 
         pygame.draw.rect(
             self.screen,
@@ -942,53 +832,27 @@ class Game:
         pygame.draw.rect(
             self.screen,
             (245, 80, 80),
-            (
-                55,
-                self.height - 14,
-                int((self.width - 110) * progress),
-                6
-            )
+            (55, self.height - 14, int((self.width - 110) * progress), 6)
         )
 
-    def draw_center_message(
-        self,
-        title,
-        subtitle,
-        color=(255, 255, 255)
-    ):
+    def draw_center_message(self, title, subtitle, color=(255, 255, 255)):
 
-        shade = pygame.Surface(
-            (self.width, self.height),
-            pygame.SRCALPHA
-        )
+        shade = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
 
         shade.fill((0, 0, 0, 175))
         self.screen.blit(shade, (0, 0))
 
-        main = self.big_font.render(
-            title,
-            True,
-            color
-        )
-
-        sub = self.font.render(
-            subtitle,
-            True,
-            (240, 240, 245)
-        )
+        main = self.big_font.render(title, True, color)
+        sub = self.font.render(subtitle, True, (240, 240, 245))
 
         self.screen.blit(
             main,
-            main.get_rect(
-                center=(self.width // 2, self.height // 2 - 42)
-            )
+            main.get_rect(center=(self.width // 2, self.height // 2 - 42))
         )
 
         self.screen.blit(
             sub,
-            sub.get_rect(
-                center=(self.width // 2, self.height // 2 + 28)
-            )
+            sub.get_rect(center=(self.width // 2, self.height // 2 + 28))
         )
 
     def draw(self):
@@ -1005,17 +869,11 @@ class Game:
 
         if self.notice_timer > 0 and self.state == "playing":
 
-            notice = self.font.render(
-                self.notice,
-                True,
-                (255, 205, 115)
-            )
+            notice = self.font.render(self.notice, True, (255, 205, 115))
 
             self.screen.blit(
                 notice,
-                notice.get_rect(
-                    center=(self.width // 2, 88)
-                )
+                notice.get_rect(center=(self.width // 2, 88))
             )
 
         if self.state == "playing":
@@ -1028,23 +886,17 @@ class Game:
                 pygame.SRCALPHA
             )
 
-            flash.fill(
-                (255, 35, 35, int(75 * self.level_flash / 1.3))
-            )
+            flash.fill((255, 35, 35, int(75 * self.level_flash / 1.3)))
 
             self.screen.blit(flash, (0, 0))
 
             warning = self.title_font.render(
-                "재제출 압박 증가!",
-                True,
-                (255, 235, 235)
+                "재제출 압박 증가!", True, (255, 235, 235)
             )
 
             self.screen.blit(
                 warning,
-                warning.get_rect(
-                    center=(self.width // 2, 190)
-                )
+                warning.get_rect(center=(self.width // 2, 190))
             )
 
         if self.state == "ready":
@@ -1070,65 +922,33 @@ class Game:
             )
 
             result = self.font.render(
-                f"최종 점수: {self.score}점",
-                True,
-                (255, 230, 160)
+                f"최종 점수: {self.score}점", True, (255, 230, 160)
             )
 
             coin_result = self.font.render(
-                f"획득 코인: {self.coins}개",
+                f"이번 판: {self.round_money:,}원 "
+                f"(기본 {self.base_bonus:,}원 포함)",
                 True,
                 (255, 220, 65)
             )
 
             quote = self.small_font.render(
-                '"다음 학기에 다시 봅시다."',
-                True,
-                (240, 240, 245)
+                '"다음 학기에 다시 봅시다."', True, (240, 240, 245)
             )
 
             retry = self.small_font.render(
-                "R 또는 SPACE: 다시 도전",
-                True,
-                (220, 225, 235)
+                "R 또는 SPACE: 다시 도전", True, (220, 225, 235)
             )
 
-            self.screen.blit(
-                result,
-                result.get_rect(
-                    center=(
-                        self.width // 2,
-                        self.height // 2 + 75
+            for surface, offset in (
+                (result, 75),
+                (coin_result, 115),
+                (quote, 155),
+                (retry, 195)
+            ):
+                self.screen.blit(
+                    surface,
+                    surface.get_rect(
+                        center=(self.width // 2, self.height // 2 + offset)
                     )
                 )
-            )
-
-            self.screen.blit(
-                coin_result,
-                coin_result.get_rect(
-                    center=(
-                        self.width // 2,
-                        self.height // 2 + 115
-                    )
-                )
-            )
-
-            self.screen.blit(
-                quote,
-                quote.get_rect(
-                    center=(
-                        self.width // 2,
-                        self.height // 2 + 155
-                    )
-                )
-            )
-
-            self.screen.blit(
-                retry,
-                retry.get_rect(
-                    center=(
-                        self.width // 2,
-                        self.height // 2 + 195
-                    )
-                )
-            )
