@@ -53,8 +53,10 @@ SND_DIR = os.path.join(BASE_DIR, "sound")
 SAVE_FILE = os.path.join("..", "..", "career", "professor_save.json")   # src/career/professor_save.json (메인 게임과 공유)
 VIDEO_FILE = "video/intro.mp4"      # 이 파일이 있고 opencv-python 이 있으면 오프닝으로 재생
 
+HOVER_SCALE = 0.08                  # 마우스를 올린 카드가 커지는 정도 (0.08 = 8%)
 BGM_VOLUME = 0.35                   # 배경음악 크기 (0.0 ~ 1.0).  sound/bgm.wav 반복 재생
 SFX_VOLUME = 0.6                    # 효과음 크기 (0.0 ~ 1.0)
+CURSOR_HOTSPOT = {"cursor_normal": (5, 10), "cursor_point": (6, 3)}   # 커서 그림에서 실제로 클릭되는 지점(손끝) 위치
 SFX_NAMES = ("click", "flip", "match", "combo", "miss", "clear", "over", "spill", "write", "tick", "sigh")   # sound/ 폴더의 wav 파일 이름
 
 # 카드 그림 18종 (img/card/item_이름.png)
@@ -418,6 +420,10 @@ class Game:
         self.ui["panel"] = load_img(UI + "panel.png")      # 일시정지 / 클리어 / 게임 종료 창 공통
         self.ui["btn"] = load_img(UI + "btn.png")          # 모든 버튼 공통 (일반 / 마우스 올림)
         self.ui["btn_hover"] = load_img(UI + "btn_hover.png")
+        self.ui["cursor_normal"] = load_img(UI + "cursor_normal.png")      # 평상시 마우스 커서 (펼친 손)
+        self.ui["cursor_point"] = load_img(UI + "cursor_point.png")        # 카드 위에 올렸을 때 (손가락으로 가리킴)
+        pygame.mouse.set_visible(False)                                    # 기본 화살표 커서 숨김
+        self.hover_amt = {}                                                # 카드별로 커진 정도 (0 ~ 1)
         self.total_coins = load_coins()
         self.skip_rect = pygame.Rect(W - 250, 16, 230, 56)
         self.new_game(start=False)
@@ -676,6 +682,9 @@ class Game:
             return
         for c in getattr(self, "cards", []):
             c.update(dt)
+            goal = 1.0 if self.over_card_one(c, pygame.mouse.get_pos()) else 0.0      # 마우스를 올린 카드는 커지고, 벗어나면 돌아옴
+            amt = self.hover_amt.get(c, 0.0)
+            self.hover_amt[c] = min(goal, amt + dt * 8) if goal > amt else max(goal, amt - dt * 8)
         if self.state == "preview":
             self.preview_t -= dt
             if self.preview_t <= 0:
@@ -720,7 +729,7 @@ class Game:
         img = font.render(s, True, color)
         self.screen.blit(img, img.get_rect(**pos))
 
-    def draw_card(self, c, hover):
+    def draw_card(self, c):
         r = c.rect
         sx = abs(2 * c.flip - 1)
         if c.flip > 0.5:
@@ -732,18 +741,19 @@ class Game:
             if r.w not in self.backs:
                 self.backs[r.w] = make_back(r.w)
             img = self.backs[r.w]
-        w = max(2, int(r.w * sx))
-        if w != r.w:
-            img = pygame.transform.smoothscale(img, (w, r.h))
+        grow = self.hover_amt.get(c, 0.0) * HOVER_SCALE                # 마우스를 올리면 살짝 커짐
+        w = max(2, int(r.w * sx * (1 + grow)))
+        h = int(r.h * (1 + grow))
+        if w != r.w or h != r.h:
+            img = pygame.transform.smoothscale(img, (w, h))
         if self.state == "wave":                                   # 파도타기: 차례가 된 카드가 위로 튀었다 내려옴
             p = (self.wave_t - c.wave_delay) / WAVE_HOP
             if 0.0 <= p <= 1.0:
                 r = r.move(0, -int(math.sin(math.pi * p) * min(30, r.h * 0.25)))
-        self.screen.blit(img, (r.centerx - w // 2, r.y))
-        if c.matched:
-            pygame.draw.rect(self.screen, (110, 225, 150), r, 4, border_radius=14)
-        elif hover:
-            pygame.draw.rect(self.screen, (255, 226, 120), r, 4, border_radius=14)
+        self.screen.blit(img, (r.centerx - w // 2, r.centery - h // 2))
+        box = r.inflate(int(r.w * grow), int(r.h * grow))               # 커진 카드 크기에 맞춘 테두리
+        if c.matched:                                                   # 맞춘 카드: 노란 테두리
+            pygame.draw.rect(self.screen, (255, 226, 120), box, 4, border_radius=14)
 
     def draw_hud(self):
         s, L = self.screen, self.L
@@ -826,10 +836,8 @@ class Game:
             return
 
         self.draw_hud()
-        mouse = pygame.mouse.get_pos()
         for c in self.cards:
-            hover = (self.state == "play" and not self.paused and not c.up and not c.matched and c.rect.collidepoint(mouse))
-            self.draw_card(c, hover)
+            self.draw_card(c)
 
         if self.state == "clear":
             self.draw_window(L["clear"], (150, 240, 170), self.score, [
@@ -853,6 +861,32 @@ class Game:
         self.text(L["pause"], self.f_l, (255, 255, 255), center=(panel.centerx, panel.y + (buttons["resume"].y - panel.y) // 2))
         self.draw_buttons(buttons, {"resume": L["resume"], "quit": L["quit"]})
 
+    def over_card_one(self, c, pos):
+        """마우스가 이 카드(뒤집을 수 있는 카드) 위에 있는지"""
+        return self.state == "play" and not self.paused and not c.up and not c.matched and c.rect.collidepoint(pos)
+
+    def over_card(self, pos):
+        """마우스가 뒤집을 수 있는 카드 위에 있는지 """
+        if self.state != "play" or self.paused:                  # 카드가 아직 만들어지기 전(오프닝/타이틀)에는 검사하지 않음
+            return False
+        return any(self.over_card_one(c, pos) for c in self.cards)
+
+    def over_button(self, pos):
+        """마우스가 지금 화면의 버튼 위에 있는지 (오프닝의 건너뛰기 버튼 포함)"""
+        if self.state == "intro":
+            return self.skip_rect.collidepoint(pos)
+        _, buttons = self.window()
+        return any(rect.collidepoint(pos) for rect in buttons.values())
+
+    def draw_cursor(self):
+        """마우스 커서 그림 그리기: 카드나 버튼 위면 손가락, 아니면 펼친 손"""
+        if not pygame.mouse.get_focused():
+            return
+        pos = pygame.mouse.get_pos()
+        key = "cursor_point" if self.over_card(pos) or self.over_button(pos) else "cursor_normal"
+        hx, hy = CURSOR_HOTSPOT[key]
+        self.screen.blit(self.ui[key], (pos[0] - hx, pos[1] - hy))
+
 
 def main():
     os.chdir(BASE_DIR)                                        # 어디서 실행해도 video 폴더 등을 찾도록
@@ -872,6 +906,7 @@ def main():
                 running = False
         game.update(dt)
         game.draw()
+        game.draw_cursor()                                    # 모든 화면 위에 마우스 커서 그림
         pygame.display.flip()
     pygame.quit()
     sys.exit()
