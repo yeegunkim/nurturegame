@@ -71,6 +71,191 @@ def multiplier_for(rank):
     return 1
 
 
+# ----- 사운드 -----
+
+SOUND_DIR = BASE_DIR / "sounds"
+
+# 볼륨 (0.0 ~ 1.0)
+BGM_VOL_STORY = 0.45
+BGM_VOL_READY = 0.22   # 시작 대기 화면에서는 작게
+BGM_VOL_PLAY = 0.50
+SFX_VOLUMES = {
+    "sfx_start": 0.70,
+    "sfx_paddle": 0.90,
+    "sfx_wall": 0.50,
+    "sfx_coin": 0.45,
+    "sfx_levelup": 0.70,
+    "sfx_warning": 0.55,
+    "sfx_miss": 0.80,
+    "sfx_stamp": 0.90,
+    "sfx_blip": 0.40,
+}
+
+MAX_BGM_TIER = 3  # 0~9점, 10~19점, 20~29점, 30점 이상
+
+
+def tier_for_score(score):
+    return min(MAX_BGM_TIER, score // 10)
+
+
+class SoundManager:
+    """BGM / 효과음 담당.
+
+    - sounds/ 폴더의 sfx_*.wav, bgm_*.wav 를 읽는다. (make_sounds.py 로 생성)
+    - 믹서가 없거나 파일이 없어도 게임은 소리 없이 정상 동작한다.
+    - pygame.mixer.music 은 쓰지 않고 Sound 채널만 쓴다.
+      (부모 게임의 음악을 건드리지 않기 위해, 들어올 때 잠깐 멈췄다가 나갈 때 재개)
+    """
+
+    def __init__(self):
+        self.enabled = False
+        self.muted = False
+        self.sfx = {}
+        self.bgm = {}
+        self.bgm_name = None
+        self.bgm_channel = None
+        self.bgm_volume = BGM_VOL_PLAY
+        self.timers = []  # [남은시간, 함수]
+
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(22050, -16, 1, 512)
+            pygame.mixer.set_num_channels(
+                max(16, pygame.mixer.get_num_channels())
+            )
+        except pygame.error:
+            return
+
+        if not SOUND_DIR.is_dir():
+            print("[사운드] sounds 폴더가 없어 소리 없이 실행합니다. "
+                  "make_sounds.py 를 먼저 실행하세요.")
+            return
+
+        for path in sorted(SOUND_DIR.glob("*.wav")):
+            try:
+                sound = pygame.mixer.Sound(str(path))
+            except (pygame.error, OSError):
+                continue
+
+            if path.stem.startswith("sfx_"):
+                sound.set_volume(SFX_VOLUMES.get(path.stem, 0.7))
+                self.sfx[path.stem] = sound
+            elif path.stem.startswith("bgm_"):
+                self.bgm[path.stem] = sound
+
+        self.enabled = True
+
+        try:
+            pygame.mixer.music.pause()
+        except pygame.error:
+            pass
+
+    # ----- 효과음 -----
+
+    def play_sfx(self, name):
+        if not self.enabled or self.muted:
+            return
+
+        sound = self.sfx.get(name)
+        if sound:
+            sound.play()
+
+    def later(self, delay, func):
+        """delay 초 뒤에 func() 실행. (update 에서 시간 계산)"""
+        if self.enabled:
+            self.timers.append([delay, func])
+
+    def update(self, dt):
+        if not self.timers:
+            return
+
+        due = []
+        waiting = []
+
+        for item in self.timers:
+            item[0] -= dt
+            (due if item[0] <= 0 else waiting).append(item)
+
+        self.timers = waiting
+
+        for _, func in due:
+            func()
+
+    # ----- BGM -----
+
+    def _apply_bgm_volume(self):
+        sound = self.bgm.get(self.bgm_name)
+        if sound:
+            sound.set_volume(0.0 if self.muted else self.bgm_volume)
+
+    def play_bgm(self, name, volume=BGM_VOL_PLAY, fade_ms=400, loops=-1):
+        """같은 곡이 이미 재생 중이면 볼륨만 바꾼다. 다른 곡이면 크로스페이드."""
+        if not self.enabled:
+            return
+
+        sound = self.bgm.get(name)
+        if sound is None:
+            return
+
+        playing = (
+            self.bgm_channel is not None
+            and self.bgm_channel.get_busy()
+        )
+
+        if name == self.bgm_name and playing:
+            self.bgm_volume = volume
+            self._apply_bgm_volume()
+            return
+
+        if playing:
+            self.bgm_channel.fadeout(fade_ms)
+
+        self.bgm_name = name
+        self.bgm_volume = volume
+        self._apply_bgm_volume()
+        self.bgm_channel = sound.play(loops=loops, fade_ms=fade_ms)
+
+    def stop_bgm(self, fade_ms=300):
+        if not self.enabled:
+            return
+
+        if self.bgm_channel is not None and self.bgm_channel.get_busy():
+            self.bgm_channel.fadeout(fade_ms)
+
+        self.bgm_name = None
+
+    def set_tier(self, tier, fade_ms=700):
+        self.play_bgm(f"bgm_play_{tier}", BGM_VOL_PLAY, fade_ms)
+
+    # ----- 기타 -----
+
+    def toggle_mute(self):
+        if not self.enabled:
+            return
+
+        self.muted = not self.muted
+        self._apply_bgm_volume()
+
+    def close(self):
+        """미니게임을 나갈 때: 내 소리를 모두 끄고 부모 음악 재개."""
+        if not self.enabled:
+            return
+
+        self.timers = []
+
+        for sound in list(self.sfx.values()) + list(self.bgm.values()):
+            sound.fadeout(200)
+
+        self.bgm_name = None
+
+        try:
+            pygame.mixer.music.unpause()
+        except pygame.error:
+            pass
+
+        self.enabled = False
+
+
 class Game:
 
     def __init__(self, screen):
@@ -99,8 +284,14 @@ class Game:
         self.intro_time = 0.0
         self.intro_duration = 14.0
         self.state = "intro"
+        self.intro_scene = -1
+        self.intro_stamp_played = False
 
-        self.coins = 0          # 이 미니게임에서 번 총금액(원)
+        # 스토리 BGM 시작
+        self.audio = SoundManager()
+        self.audio.play_bgm("bgm_story", BGM_VOL_STORY, fade_ms=300)
+
+        self.coins = 0         # 이 미니게임에서 번 총금액(원)
         self.unsaved_money = 0  # 아직 저장하지 못한 금액
         self.save_failed = False
 
@@ -192,8 +383,18 @@ class Game:
         self.reset_round()
         self.state = "playing"
 
+        # 이전 판에서 예약된 소리(실패 음악 등)가 새 판에 끼어들지 않게 비운다
+        self.audio.timers = []
+        self.audio.play_sfx("sfx_start")
+        self.audio.set_tier(0, fade_ms=300)
+
         self.notice = "교수님의 과제 검사가 시작되었습니다!"
         self.notice_timer = 2.0
+
+    def enter_ready(self):
+        """스토리 -> 시작 대기. 스토리 BGM이 플레이 BGM으로 자연스럽게 넘어간다."""
+        self.state = "ready"
+        self.audio.play_bgm("bgm_play_0", BGM_VOL_READY, fade_ms=900)
 
     # ESC를 누르면 False를 반환하여 부모 게임으로 복귀
     def handle(self, event):
@@ -202,11 +403,15 @@ class Game:
 
             if event.key == pygame.K_ESCAPE:
                 self.save_money()
+                self.audio.close()
                 return False
+
+            if event.key == pygame.K_m:
+                self.audio.toggle_mute()
 
             if self.state == "intro":
                 if event.key in (pygame.K_SPACE, pygame.K_RETURN):
-                    self.state = "ready"
+                    self.enter_ready()
 
             elif self.state == "ready":
                 if event.key in (pygame.K_SPACE, pygame.K_RETURN):
@@ -225,7 +430,7 @@ class Game:
             if event.button == 1:
 
                 if self.state == "intro":
-                    self.state = "ready"
+                    self.enter_ready()
 
                 elif self.state in ("ready", "gameover"):
                     self.start_game()
@@ -275,12 +480,28 @@ class Game:
 
         dt = min(max(dt, 0), 0.04)
 
+        self.audio.update(dt)
+
         if self.state == "intro":
 
             self.intro_time += dt
 
+            # 대사가 바뀔 때 작은 소리 (2번째 대사는 F 도장과 같이 나오므로 제외)
+            scene = min(4, int(self.intro_time / (self.intro_duration / 5)))
+
+            if scene != self.intro_scene:
+                self.intro_scene = scene
+
+                if scene in (1, 3, 4):
+                    self.audio.play_sfx("sfx_blip")
+
+            # F 도장 애니메이션(5.6초)과 도장 소리 맞추기
+            if not self.intro_stamp_played and self.intro_time > 5.6:
+                self.intro_stamp_played = True
+                self.audio.play_sfx("sfx_stamp")
+
             if self.intro_time >= self.intro_duration:
-                self.state = "ready"
+                self.enter_ready()
 
             return
 
@@ -314,17 +535,20 @@ class Game:
             self.ball_x = radius
             self.ball_vx = abs(self.ball_vx)
             self.add_particles(self.ball_x, self.ball_y, (130, 210, 255), 7)
+            self.audio.play_sfx("sfx_wall")
 
         elif self.ball_x > self.width - radius:
             self.ball_x = self.width - radius
             self.ball_vx = -abs(self.ball_vx)
             self.add_particles(self.ball_x, self.ball_y, (130, 210, 255), 7)
+            self.audio.play_sfx("sfx_wall")
 
         # 천장 충돌
         if self.ball_y < 70 + radius:
             self.ball_y = 70 + radius
             self.ball_vy = abs(self.ball_vy)
             self.add_particles(self.ball_x, self.ball_y, (255, 220, 120), 7)
+            self.audio.play_sfx("sfx_wall")
 
         ball_rect = pygame.Rect(
             int(self.ball_x - radius),
@@ -354,6 +578,10 @@ class Game:
 
             self.score += 1
             self.give_money(self.reward_per_hit())
+
+            # 서류 패들: 종이 툭 + 동전
+            self.audio.play_sfx("sfx_paddle")
+            self.audio.play_sfx("sfx_coin")
 
             retry_messages = [
                 "과제 제출 다시!",
@@ -417,6 +645,11 @@ class Game:
 
                 self.level_flash = 1.3
 
+                # 10점마다: 경고음 -> 레벨업음, BGM은 다음 단계로 크로스페이드
+                self.audio.play_sfx("sfx_warning")
+                self.audio.later(0.45, lambda: self.audio.play_sfx("sfx_levelup"))
+                self.audio.set_tier(tier_for_score(self.score))
+
                 self.notice = f"재제출 압박 증가! 난이도 {self.level}"
                 self.notice_timer = 2.0
 
@@ -431,6 +664,17 @@ class Game:
         if self.ball_y - radius > self.height:
 
             self.state = "gameover"
+
+            # 놓침 -> F 도장 쾅 -> 코믹한 실패 음악
+            self.audio.stop_bgm(250)
+            self.audio.play_sfx("sfx_miss")
+            self.audio.later(0.55, lambda: self.audio.play_sfx("sfx_stamp"))
+            self.audio.later(
+                1.1,
+                lambda: self.audio.play_bgm(
+                    "bgm_gameover", BGM_VOL_PLAY, fade_ms=0, loops=0
+                )
+            )
 
             # 기본 게임머니 (한 판에 한 번)
             self.base_bonus = random.randint(
@@ -588,7 +832,7 @@ class Game:
         self.screen.blit(coin, (self.width - coin.get_width() - 24, 34))
 
         help_text = self.small_font.render(
-            "← → 또는 마우스로 이동   |   ESC 방으로 돌아가기",
+            "← → 또는 마우스로 이동   |   M 소리 끄기   |   ESC 방으로 돌아가기",
             True,
             (200, 210, 225)
         )
@@ -605,6 +849,14 @@ class Game:
         )
 
         self.screen.blit(rank_text, (22, 66))
+
+        if self.audio.muted:
+
+            mute = self.small_font.render(
+                "소리 꺼짐 (M)", True, (255, 170, 120)
+            )
+
+            self.screen.blit(mute, (self.width - mute.get_width() - 24, 62))
 
         if self.save_failed:
 
