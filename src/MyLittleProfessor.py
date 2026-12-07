@@ -481,7 +481,7 @@ HOUSE = HOUSES[0]
 DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER = {}, [], []
 SAVE_FILE = str(BASE_DIR / "save.json")
 STATUS_RECT = (W - 254, H - 277, 238, 261)
-HOUSE_PRICES = {"banjiha": 0, "apartment": 100000000, "house": 500000000}
+HOUSE_PRICES = {"banjiha": 0, "apartment": 0, "house": 0}
 SHOP_TABS = ("음식", "의상", "인테리어", "컴퓨터", "부동산")
 OUTFITS = {"기본 의상": (0, None), "빨간 넥타이": (15000, (180, 57, 58)), "파란 넥타이": (20000, (55, 105, 173)), "초록 스카프": (25000, (60, 137, 89))}
 # 의상 탭 안의 하위 카테고리 (인테리어 탭의 가구 카테고리 전환과 같은 방식)
@@ -568,6 +568,14 @@ def normalize_furniture_style(style):
     return "AntiqueRococo" if style == "AntiqurRococo" else style
 
 
+def migrate_legacy_kitchen_choice(choices, house_key):
+    if house_key in ("apartment", "house"):
+        style = choices.get("kitchen")
+        if isinstance(style, str):
+            choices.setdefault("kitchen_a", style)
+            choices.setdefault("kitchen_b", style)
+
+
 def load_furniture_choices(settings, active_house):
     saved = settings.get("furniture")
     if not isinstance(saved, dict):
@@ -581,6 +589,7 @@ def load_furniture_choices(settings, active_house):
         if isinstance(choices, dict):
             shared.update((name, style) for name, style in choices.items() if isinstance(style, str))
     shared.update((name, style) for name, style in saved.items() if isinstance(style, str))
+    migrate_legacy_kitchen_choice(shared, active_house)
     return {name: normalize_furniture_style(style) for name, style in shared.items()}
 
 
@@ -904,6 +913,17 @@ class FurnitureShop:
         "건축": ("background", (("벽", "wall_finish"), ("바닥", "floor_finish"), ("창문", "window_finish"),
                               ("현관문", "door_finish"), ("파티션", "partition"))),
     }
+
+    @classmethod
+    def types_for_house(cls, house_key):
+        for folder, items in cls.CATEGORIES.values():
+            for label, name in items:
+                if name == "kitchen" and house_key in ("apartment", "house"):
+                    yield folder, "싱크대 A", "kitchen_a"
+                    yield folder, "싱크대 B", "kitchen_b"
+                else:
+                    yield folder, label, name
+
     STYLES = (
         ("", "기본"), ("AntiqueRococo", "로코코"), ("Black", "블랙"), ("Cottage", "코티지"),
         ("MidCentury", "미드센추리"), ("Retro", "레트로"), ("Sage", "세이지"), ("WalnutWood", "월넛"),
@@ -911,6 +931,8 @@ class FurnitureShop:
     ITEM_SEARCH_ALIASES = {
         "chair": ("Chair", "Dining Chair"),
         "kitchen": ("Kitchen Sink", "Kitchen Counter", "Kitchen Cabinet", "Sink"),
+        "kitchen_a": ("Kitchen Sink A", "Kitchen Counter A", "Sink A"),
+        "kitchen_b": ("Kitchen Sink B", "Kitchen Counter B", "Sink B"),
         "dining": ("Dining Table", "Table"),
         "fridge": ("Fridge", "Refrigerator"),
         "bed": ("Bed",),
@@ -947,9 +969,6 @@ def architecture_paths(house, name, style):
         directory = os.path.join(folder, style)
         targets = [target for target, image_dir in house["IMG_DIR"].items() if image_dir == "background/partition"]
         paths = {target: os.path.join(directory, target + ".png") for target in targets}
-        if style == "AntiqueRococo":
-            paths = {target: path if os.path.isfile(path) else os.path.join(folder, "AntiqurRococo", target + ".png")
-                     for target, path in paths.items()}
         return paths
     key = house["key"]
     return {layer: room_layer_path(key, layer, style) for layer in ROOM_LAYERS[key]
@@ -1192,8 +1211,8 @@ class Progress:
             self.owned_furniture.update(furniture_id(*item.split(":", 1)) for item in owned
                                         if isinstance(item, str) and ":" in item)
         # 기본 가구는 무료로 모두 제공하며, 이전 저장파일에서 사용 중인 가구도 소유 처리.
-        for _, (_, items) in FurnitureShop.CATEGORIES.items():
-            for _, name in items:
+        for house_key in ("banjiha", "house"):
+            for _, _, name in FurnitureShop.types_for_house(house_key):
                 self.owned_furniture.add(furniture_id(name, ""))
         previous_choices = settings.get("furniture", {})
         if isinstance(previous_choices, dict):
@@ -1359,29 +1378,28 @@ class ItemPopup:
         return result
 
     def interior_types(self):
-        categories = FurnitureShop.CATEGORIES
-        groups = categories.values() if self.furniture_category == "전체" else (categories[self.furniture_category],)
-        for folder, items in groups:
-            for label, name in items:
+        selected_folder = (None if self.furniture_category == "전체"
+                           else FurnitureShop.CATEGORIES[self.furniture_category][0])
+        for folder, label, name in FurnitureShop.types_for_house(HOUSE["key"]):
+            if selected_folder is None or folder == selected_folder:
                 yield folder, label, name
 
     def _interior_search_filters(self):
         query = self._search_key(self._search_value())
         if not query:
             return None
-        labels = self._interior_search_labels()
+        labels = self._interior_search_labels(HOUSE["key"])
         # 정확한 이름을 우선합니다. 예: 의자와 서재 의자.
         exact = {key for key, names in labels.items() if query in names}
         return exact or {key for key, names in labels.items() if any(query in name for name in names)}
 
     @staticmethod
-    @lru_cache(maxsize=1)
-    def _interior_search_labels():
+    @lru_cache(maxsize=3)
+    def _interior_search_labels(house_key):
         labels = {}
-        for _, items in FurnitureShop.CATEGORIES.values():
-            for label, name in items:
-                aliases = FurnitureShop.ITEM_SEARCH_ALIASES.get(name, ())
-                labels["item", name] = tuple(ItemPopup._search_key(text) for text in (label, *aliases))
+        for _, label, name in FurnitureShop.types_for_house(house_key):
+            aliases = FurnitureShop.ITEM_SEARCH_ALIASES.get(name, ())
+            labels["item", name] = tuple(ItemPopup._search_key(text) for text in (label, *aliases))
         for style, label in FurnitureShop.STYLES:
             aliases = FurnitureShop.THEME_SEARCH_ALIASES.get(style, ())
             labels["theme", style] = tuple(ItemPopup._search_key(text) for text in (style, label, *aliases) if text)
@@ -2391,6 +2409,7 @@ class Room:
         cfg = next(h for h in HOUSES if h["key"] == key)
         self.cache_house(key)
         apply_house(cfg)
+        migrate_legacy_kitchen_choice(self.furniture_choices, key)
         self.meal = None
         self.img_town, self.img_bg, self.base_images, self.img_front = self._cache[key]
         self.bg_layers = self.bg_layers_cache[key].copy()
@@ -2398,11 +2417,10 @@ class Room:
         self.mirror = None
         if "mirror" not in self.bg_layers:
             self._apply_furniture("bathroom", "mirror", "")
-        for folder, items in FurnitureShop.CATEGORIES.values():
-            for _, name in items:
-                style = self.furniture_choices.get(name)
-                if style is not None:
-                    self._apply_furniture(folder, name, style)
+        for folder, _, name in FurnitureShop.types_for_house(key):
+            style = self.furniture_choices.get(name)
+            if style is not None:
+                self._apply_furniture(folder, name, style)
         self.refresh_computer()
         self.interactions = InteractionController(self)
         p = self.person
@@ -2439,7 +2457,7 @@ class Room:
             return False
         if folder == "background":
             return self._apply_architecture(name, style)
-        slot = "kitchen_b" if name == "kitchen" and "kitchen_b" in self.base_images else name
+        slot = name
         if name != "mirror" and slot not in self.base_images:
             return False
 
@@ -2454,7 +2472,7 @@ class Room:
                     continue
                 path = os.path.join("img", "furniture", folder, style, filename + ".png")
                 image = pygame.image.load(path).convert_alpha()
-                if target in HOUSE.get("flip", ()) or target == "kitchen_b":
+                if target in HOUSE.get("flip", ()):
                     image = pygame.transform.flip(image, True, False)
                 if target in self.base_images and folder != "utilityroom":
                     size = self.base_images[target].get_size()

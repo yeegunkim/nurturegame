@@ -9,6 +9,7 @@ from pathlib import Path
 import pygame
 
 
+# === 게임 설정과 공유 저장 경로 시작 ===
 W, H = 1100, 720
 MINIGAME_DIR = Path(__file__).resolve().parent
 SOURCE_DIR = MINIGAME_DIR.parents[1]
@@ -24,8 +25,10 @@ career_dir = str(SOURCE_DIR / "career")
 if career_dir not in sys.path:
     sys.path.insert(0, career_dir)
 import career_state
+# === 게임 설정과 공유 저장 경로 끝 ===
 
 
+# === 저장 파일 읽기와 최고 기록 불러오기 시작 ===
 def _read_save(path):
     with path.open(encoding="utf-8-sig") as save_file:
         data = json.load(save_file)
@@ -51,8 +54,10 @@ def _professor_run_load_record(game):
         except (OSError, ValueError) as exc:
             print("[교수님의 월급 루팡] 최고 기록을 읽지 못했습니다: %s" % exc,
                   file=sys.stderr)
+# === 저장 파일 읽기와 최고 기록 불러오기 끝 ===
 
 
+# === 직책 배율 계산과 상금 지급 시작 ===
 def _reward_multiplier(data):
     try:
         multiplier = float(data.get("보상배율", 1))
@@ -84,7 +89,7 @@ def _professor_run_award(game):
         # 승급과 같은 잠금 안에서 상금, 횟수, 최고 기록을 함께 반영한다.
         with career_state._file_lock():
             data = _read_save(path)
-            base_reward = (game._professor_run_dodged // 10) * 10_000
+            base_reward = (game._professor_run_dodged // 10) * 1_000
             prize = int(round(base_reward * _reward_multiplier(data)))
             for key, increment in (("돈", prize), ("누적상금", prize), ("미니게임횟수", 1)):
                 data[key] = int(data.get(key, 0)) + increment
@@ -96,8 +101,10 @@ def _professor_run_award(game):
     except (OSError, ValueError, TypeError, OverflowError) as exc:
         print("[교수님의 월급 루팡] 상금을 저장하지 못했습니다: %s" % exc, file=sys.stderr)
         return None
+# === 직책 배율 계산과 상금 지급 끝 ===
 
 
+# === 배경음과 효과음 시작 ===
 def _professor_run_audio(game):
     game._professor_run_sounds = {}
     game._professor_run_bgm_channel = None
@@ -108,7 +115,7 @@ def _professor_run_audio(game):
     except pygame.error as exc:
         print("[professor_run audio] %s" % exc, file=sys.stderr)
         return
-    for name in ("bgm", "drop", "hit", "score", "start", "gameover", "out"):
+    for name in ("bgm", "hit", "score", "start", "gameover", "out"):
         try:
             game._professor_run_sounds[name] = pygame.mixer.Sound(
                 str(SOUND_DIR / (name + ".wav")))
@@ -135,8 +142,10 @@ def _professor_run_stop_gameover(game):
     if channel is not None:
         channel.stop()
     game._professor_run_gameover_channel = None
+# === 배경음과 효과음 끝 ===
 
 
+# === 한 판 종료와 기록 확정 시작 ===
 def _professor_run_finish(game):
     if not game._professor_run_started or game._professor_run_over:
         return
@@ -146,8 +155,10 @@ def _professor_run_finish(game):
         game._professor_run_gameover_channel = _professor_run_play(game, "gameover")
     game._professor_run_record = max(game._professor_run_record, game._professor_run_dodged)
     game._professor_run_prize = _professor_run_award(game)
+# === 한 판 종료와 기록 확정 끝 ===
 
 
+# === 이미지와 버튼 영역 준비 시작 ===
 def _professor_run_assets(game):
     asset_dir = IMAGE_DIR
     try:
@@ -187,8 +198,10 @@ def _professor_run_assets(game):
     _professor_run_audio(game)
     _professor_run_load_record(game)
     _professor_run_reset(game)
+# === 이미지와 버튼 영역 준비 끝 ===
 
 
+# === 새 판 초기화와 재시작 시작 ===
 def _professor_run_reset(game):
     game._professor_run_player_x = W // 2
     game._professor_run_items = []
@@ -214,8 +227,10 @@ def _professor_run_restart(game):
         game._professor_run_bgm_channel = _professor_run_play(game, "bgm")
     if game._professor_run_bgm_channel is not None:
         game._professor_run_bgm_channel.set_volume(BGM_VOLUME)
+# === 새 판 초기화와 재시작 끝 ===
 
 
+# === 키보드와 마우스 입력 처리 시작 ===
 def _professor_run_handle(game, event):
     if not game._professor_run_active or event.type == pygame.QUIT:
         _professor_run_stop_bgm(game)
@@ -248,6 +263,7 @@ def _professor_run_handle(game, event):
         if (not game._professor_run_over
                 and game.game_back_rect.collidepoint(event.pos)):
             _professor_run_finish(game)
+            game._professor_run_out_channel = _professor_run_play(game, "out")
             game._professor_run_active = False
             return False
         if game._professor_run_over:
@@ -260,8 +276,10 @@ def _professor_run_handle(game, event):
                 _professor_run_restart(game)
         return True
     return True
+# === 키보드와 마우스 입력 처리 끝 ===
 
 
+# === 캐릭터 그리기 시작 ===
 def _professor_run_draw_character(game, x, foot_y, facing, moving):
     direction = {"x-": "left", "x+": "right"}.get(facing, "down")
     frame = (0, 1, 0, 2)[int(game._professor_run_elapsed * 8) % 4] if moving else 0
@@ -269,8 +287,10 @@ def _professor_run_draw_character(game, x, foot_y, facing, moving):
     game.screen.blit(game._professor_run_shadow,
                      game._professor_run_shadow.get_rect(midbottom=(x, foot_y + 3)))
     game.screen.blit(sprite, sprite.get_rect(midbottom=(x, foot_y)))
+# === 캐릭터 그리기 끝 ===
 
 
+# === 시간대별 배경 전환 시작 ===
 def _professor_run_draw_background(game):
     elapsed = game._professor_run_elapsed
     transition_times = (180.0, 270.0, 360.0)
@@ -291,8 +311,10 @@ def _professor_run_draw_background(game):
         next_background.set_alpha(alpha)
         screen.blit(next_background, (0, 0))
         next_background.set_alpha(None)
+# === 시간대별 배경 전환 끝 ===
 
 
+# === 시계 표시 시작 ===
 def _professor_run_draw_clock(game):
     screen = game.screen
     background_scale_y = (H - 66) / H
@@ -321,12 +343,15 @@ def _professor_run_draw_clock(game):
     pygame.draw.line(screen, (31, 35, 51), (cx, cy), hour_end, 7)
     pygame.draw.line(screen, (31, 35, 51), (cx, cy), minute_end, 4)
     pygame.draw.circle(screen, (31, 35, 51), (cx, cy), 6)
+# === 시계 표시 끝 ===
 
 
+# === 플레이 진행과 화면 그리기 시작 ===
 def _professor_run_draw(game):
     if not game._professor_run_active:
         return
 
+    # --- 인트로 화면 시작 ---
     if not game._professor_run_started:
         screen = game.screen
         screen.blit(game._professor_run_intro_background, (0, 0))
@@ -373,11 +398,13 @@ def _professor_run_draw(game):
                 pygame.draw.rect(screen, (255, 244, 181),
                                  (arrow_x + 8, arrow_y - 4, 12, 4))
         return
+    # --- 인트로 화면 끝 ---
 
     if game._professor_run_over:
         _professor_run_draw_result(game)
         return
 
+    # --- 캐릭터 좌우 이동과 화면 경계 시작 ---
     now = pygame.time.get_ticks()
     dt = game._professor_run_frame_dt
     game._professor_run_frame_dt = 0.0
@@ -390,7 +417,9 @@ def _professor_run_draw(game):
     if moving_right:
         game._professor_run_player_x += 330 * dt
     game._professor_run_player_x = max(80, min(W - 80, game._professor_run_player_x))
+    # --- 캐릭터 좌우 이동과 화면 경계 끝 ---
 
+    # --- 난이도 상승과 업무 생성 시작 ---
     difficulty_level = int(game._professor_run_elapsed // 30)
     if difficulty_level > game._professor_run_difficulty_level:
         game._professor_run_difficulty_level = difficulty_level
@@ -417,14 +446,15 @@ def _professor_run_draw(game):
         x = random.uniform(75, W - 75)
         speed = random.uniform(280, 320) + difficulty * 120
         game._professor_run_items.append([image, x, -size, size, speed])
-        _professor_run_play(game, "drop")
         if game._professor_run_hazard_batch:
             game._professor_run_spawn = max(
                 0.12, random.uniform(0.25, 0.4) - difficulty * 0.01)
         else:
             game._professor_run_spawn = max(
                 0.25, random.uniform(0.7, 1.0) - difficulty * 0.03)
+    # --- 난이도 상승과 업무 생성 끝 ---
 
+    # --- 충돌 판정과 회피 개수 계산 시작 ---
     player_rect = pygame.Rect(int(game._professor_run_player_x - 33),
                               H - 178, 66, 100)
     remaining = []
@@ -444,11 +474,13 @@ def _professor_run_draw(game):
             if game._professor_run_dodged % 10 == 0:
                 _professor_run_play(game, "score")
     game._professor_run_items = remaining
+    # --- 충돌 판정과 회피 개수 계산 끝 ---
 
     if game._professor_run_over:
         _professor_run_draw_result(game)
         return
 
+    # --- 플레이 화면과 캐릭터 표시 시작 ---
     screen = game.screen
     _professor_run_draw_background(game)
     _professor_run_draw_clock(game)
@@ -462,7 +494,9 @@ def _professor_run_draw(game):
         "x+" if moving_right and not moving_left else "y+")
     _professor_run_draw_character(game, int(game._professor_run_player_x), foot_y,
                                   facing, moving_left != moving_right)
+    # --- 플레이 화면과 캐릭터 표시 끝 ---
 
+    # --- 기회·기록·난이도 안내 표시 시작 ---
     score = game._professor_run_dodged
     title_panel = pygame.Rect(W // 2 - 220, game.game_back_rect.centery - 44, 440, 88)
     pygame.draw.rect(screen, (27, 33, 50), title_panel, border_radius=16)
@@ -500,7 +534,10 @@ def _professor_run_draw(game):
         notice_detail = game.f_s.render(notice_message, True, (255, 238, 220))
         screen.blit(notice_detail, notice_detail.get_rect(
             center=(notice_panel.centerx, notice_panel.y + 63)))
+    # --- 기회·기록·난이도 안내 표시 끝 ---
+# === 플레이 진행과 화면 그리기 끝 ===
 
+# === 결과 화면과 상금 표시 시작 ===
 def _professor_run_draw_result(game):
     screen = game.screen
     screen.blit(game._professor_run_gameover_background, (0, 0))
@@ -532,8 +569,10 @@ def _professor_run_draw_result(game):
         for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
             screen.blit(outline, text_rect.move(dx, dy))
         screen.blit(pixel_label, text_rect)
+# === 결과 화면과 상금 표시 끝 ===
 
 
+# === 버튼 글자 이미지와 글꼴 시작 ===
 def _pixel_button_label(font, label, foreground, outline):
     text = font.render(label, True, foreground)
     small = (max(1, text.get_width() // 2), max(1, text.get_height() // 2))
@@ -547,8 +586,10 @@ def _professor_run_font(size):
         if path:
             return pygame.font.Font(path, size)
     return pygame.font.Font(None, size + 6)
+# === 버튼 글자 이미지와 글꼴 끝 ===
 
 
+# === 메인 게임과 연결되는 미니게임 클래스 시작 ===
 class Game:
     def __init__(self, screen):
         self.screen = screen
@@ -584,8 +625,10 @@ class Game:
 
     def draw(self):
         _professor_run_draw(self)
+# === 메인 게임과 연결되는 미니게임 클래스 끝 ===
 
 
+# === 미니게임 단독 실행 시작 ===
 def main():
     pygame.init()
     screen = pygame.display.set_mode((W, H))
@@ -609,3 +652,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+# === 미니게임 단독 실행 끝 ===
