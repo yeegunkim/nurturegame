@@ -484,7 +484,36 @@ SAVE_FILE = str(BASE_DIR / "save.json")
 STATUS_RECT = (W - 254, H - 277, 238, 261)
 HOUSE_PRICES = {"banjiha": 0, "apartment": 100000000, "house": 500000000}
 SHOP_TABS = ("음식", "의상", "인테리어", "컴퓨터", "부동산")
-OUTFITS = {"기본 의상": (0, None), "빨간 넥타이": (15000, (180, 57, 58)), "파란 넥타이": (20000, (55, 105, 173)), "초록 스카프": (25000, (60, 137, 89))}
+OUTFITS = {
+    "기본 의상": (0, None),
+    "빨간 넥타이": (15000, (180, 57, 58)),
+    "파란 넥타이": (20000, (55, 105, 173)),
+    "초록 스카프": (25000, (60, 137, 89)),
+    "반팔 티셔츠": (15000, None),
+    "민소매": (20000, None),
+    "기모노": (50000, None),
+    "사무라이 갑옷": (100000, None),
+}
+# src 폴더의 상대 경로를 우선 사용하고, 없으면 사용자 지정 절대 경로를 확인합니다.
+TOPS_DIR = BASE_DIR / "img" / "customization" / "tops"
+TOPS_WINDOWS_DIR = Path(r"C:\Users\chaem\OneDrive\바탕 화면\nurturegame4\src\img\customization\tops")
+# 캐릭터 방향: down=앞, up=뒤. 외부 투명 PNG 파일만 사용합니다.
+TOPS_IMAGES = {
+    "반팔 티셔츠": {"down": "Shortsleevesfront.png", "up": "Shortsleevesback.png",
+                   "left": "Shortsleevesleft.png", "right": "Shortsleevesright.png"},
+    "민소매": {"down": "sleevelessfront.png", "up": "sleevelessback.png",
+               "left": "sleevelessleft.png", "right": "sleevelessright.png"},
+    "기모노": {"down": "kimonofront.png", "up": "kimonoback.png",
+               "left": "kimonoleft.png", "right": "kimonoright.png"},
+    "사무라이 갑옷": {"down": "samuraifront.png", "up": "Samuraiback.png",
+                     "left": "Samuraileft.png", "right": "Samurairight.png"},
+}
+FULL_BODY_TOPS = {"기모노", "사무라이 갑옷"}
+# 실제 캐릭터 이미지의 비율에 맞게 필요하면 아래 수치만 미세 조정합니다.
+TOPS_NECK_RATIO = 0.49
+TOPS_WAIST_RATIO = 0.79
+TOPS_SEATED_BOTTOM = 0.78
+TOPS_SEATED_CROP = {"기모노": 0.45, "사무라이 갑옷": 0.49}
 # 의상 탭 안의 하위 카테고리 (인테리어 탭의 가구 카테고리 전환과 같은 방식)
 OUTFIT_SUBTABS = ("의상", "장식")
 # 장식(악세사리): id -> (표시 이름, 가격, 이미지 파일, 착용 위치)
@@ -1586,7 +1615,15 @@ class ItemPopup:
             draw_food(screen, item["name"], (rect.x+36, rect.centery), 1.4)
             return
         if item["kind"] == "outfit":
-            c = OUTFITS[item["name"]][1] or RETRO_EDGE
+            name = item["name"]
+            if name in TOPS_IMAGES:
+                icon = tops_preview(name)
+                if icon is not None:
+                    screen.blit(icon, icon.get_rect(center=(rect.x + 37, rect.centery)))
+                else:
+                    pygame.draw.rect(screen, (133, 156, 182), (rect.x + 14, rect.y + 13, 39, 42), 2)
+                return
+            c = OUTFITS[name][1] or RETRO_EDGE
             pygame.draw.polygon(screen, c, [(rect.x+31,rect.y+15),(rect.x+42,rect.y+15),(rect.x+39,rect.y+26),(rect.x+45,rect.y+52),(rect.x+36,rect.y+60),(rect.x+27,rect.y+52),(rect.x+33,rect.y+26)])
             return
         if item["kind"] == "house":
@@ -1788,7 +1825,108 @@ def draw_food(screen, name, center, scale=1., remaining=1.):
     screen.blit(surf, surf.get_rect(center=center))
 
 
-def draw_outfit(screen, name, spr, origin, facing):
+def _tops_paths(filename):
+    """현재 파이썬 파일 기준 img/customization/tops의 PNG를 직접 찾습니다."""
+    dirs = (TOPS_DIR, BASE_DIR / "src" / "img" / "customization" / "tops", TOPS_WINDOWS_DIR)
+    for folder in dict.fromkeys(dirs):
+        exact = folder / filename
+        if exact.is_file():
+            yield exact
+        # 파일명의 대소문자가 다른 경우에도 PNG를 찾습니다.
+        try:
+            for path in folder.iterdir():
+                if path != exact and path.is_file() and path.name.casefold() == filename.casefold():
+                    yield path
+        except OSError:
+            continue
+
+
+# 정상적으로 읽힌 이미지만 캐싱합니다. 파일이 누락되면 다음 호출에서 다시 읽습니다.
+_TOPS_CACHE = {}
+_TOPS_PREVIEW_CACHE = {}
+_TOPS_ERRORS = set()
+
+
+def tops_image(name, facing):
+    """외부 투명 PNG를 Pygame으로 직접 읽어 상점과 캐릭터가 함께 사용합니다."""
+    key = (name, facing)
+    if key in _TOPS_CACHE:
+        return _TOPS_CACHE[key]
+    filename = TOPS_IMAGES.get(name, {}).get(facing)
+    if not filename:
+        return None
+    errors = []
+    for path in _tops_paths(filename):
+        try:
+            # 이미 배경을 투명하게 변환한 PNG이므로 별도 배경 제거를 하지 않습니다.
+            spr = pygame.image.load(str(path)).convert_alpha()
+            bounds = spr.get_bounding_rect(min_alpha=32)
+            if bounds.width and bounds.height:
+                img = spr.subsurface(bounds).copy()
+                _TOPS_CACHE[key] = img
+                _TOPS_ERRORS.discard(key)
+                return img
+            errors.append(f"{path}: 빈 이미지")
+        except (OSError, pygame.error, ValueError) as exc:
+            errors.append(f"{path}: {exc}")
+    if key not in _TOPS_ERRORS:
+        _TOPS_ERRORS.add(key)
+        detail = "; ".join(errors) if errors else f"파일 없음: {TOPS_DIR / filename}"
+        print(f"[의상 이미지] {name} / {facing}: {detail}", file=sys.stderr)
+    return None
+
+
+def tops_preview(name):
+    if name in _TOPS_PREVIEW_CACHE:
+        return _TOPS_PREVIEW_CACHE[name]
+    img = tops_image(name, "down")
+    if img is None:
+        return None
+    w, h = img.get_size()
+    scale = min(53 / w, 57 / h)
+    icon = pygame.transform.scale(img, (max(1, round(w * scale)), max(1, round(h * scale))))
+    _TOPS_PREVIEW_CACHE[name] = icon
+    return icon
+
+
+@lru_cache(maxsize=256)
+def _tops_composite(name, spr, facing, seated):
+    """기존 머리/상태별 프레임을 보존하고 몸통에 방향별 의상을 합성합니다."""
+    img = tops_image(name, facing)
+    if img is None:
+        return None
+    bounds = spr.get_bounding_rect(min_alpha=32)
+    if not bounds.width or not bounds.height:
+        return None
+    full_body = name in FULL_BODY_TOPS
+    y0 = bounds.y + round(bounds.height * TOPS_NECK_RATIO)
+    ratio = TOPS_SEATED_BOTTOM if seated else (1.0 if full_body else TOPS_WAIST_RATIO)
+    y1 = min(bounds.bottom, max(y0 + 1, bounds.y + round(bounds.height * ratio)))
+    # 원본 프레임의 몸통 너비/중심을 사용하므로 캐릭터 머리와 발 위치가 바뀌지 않음.
+    torso_bottom = min(bounds.bottom, max(y0 + 1, bounds.y + round(bounds.height * TOPS_WAIST_RATIO)))
+    body_area = pygame.Rect(0, y0, spr.get_width(), torso_bottom - y0)
+    body = spr.subsurface(body_area).get_bounding_rect(min_alpha=32)
+    if not body.width:
+        body = pygame.Rect(bounds.x, 0, bounds.width, body_area.height)
+    if seated and full_body:
+        # 앉을 때는 긴 옷의 윗부분만 사용하여 의자 및 다리 모션을 보존.
+        crop_h = max(1, round(img.get_height() * TOPS_SEATED_CROP[name]))
+        img = img.subsurface((0, 0, img.get_width(), crop_h))
+    width = body.width
+    height = y1 - y0
+    fitted = pygame.transform.scale(img, (max(1, width), height))
+    out = spr.copy()
+    if not seated:
+        # 기존 셔츠/팔 또는 바지를 지우고 새 의상으로 교체. 머리 및 반팔/민소매의 다리는 유지.
+        out.fill((0, 0, 0, 0), (0, y0, spr.get_width(), height))
+    out.blit(fitted, (body.x, y0))
+    return out
+
+
+def draw_outfit(screen, name, spr, origin, facing, seated=False):
+    # 기존 호출부에서 캐릭터를 먼저 그리므로 새 의상은 draw_dressed_person()이 담당.
+    if name in TOPS_IMAGES:
+        return
     c=OUTFITS.get(name,(0,None))[1]
     if c is None or facing == "up": return
     w,h=spr.get_size(); x,y=origin
@@ -1798,6 +1936,12 @@ def draw_outfit(screen, name, spr, origin, facing):
         pygame.draw.rect(screen,c,(cx-5,cy-2,10,4)); pygame.draw.rect(screen,c,(cx+1,cy+2,4,8))
     else:
         pygame.draw.polygon(screen,c,[(cx-3,cy),(cx+3,cy),(cx+1,cy+4),(cx+3,cy+12),(cx,cy+15),(cx-3,cy+12),(cx-1,cy+4)])
+
+
+def draw_dressed_person(screen, name, spr, origin, facing, seated=False):
+    dressed = _tops_composite(name, spr, facing, seated) if name in TOPS_IMAGES else None
+    screen.blit(dressed if dressed is not None else spr, origin)
+    draw_outfit(screen, name, spr, origin, facing, seated)
 
 
 # === 장식(악세사리) 이미지 처리와 캐릭터 착용 그리기 시작 ===
@@ -2236,6 +2380,13 @@ class Room:
             return
         if item["kind"] == "outfit":
             name = item["name"]
+            # 4방향 이미지가 모두 정상일 때만 결제/착용하도록 방지.
+            if name in TOPS_IMAGES:
+                missing = [TOPS_IMAGES[name][facing] for facing in FACINGS if tops_image(name, facing) is None]
+                if missing:
+                    print("[의상 구매 실패] 읽을 수 없는 파일:", ", ".join(missing), file=sys.stderr)
+                    self.notify("PNG 파일 확인: " + missing[0])
+                    return
             if name not in self.progress.owned_outfits:             # 처음 누르면 구매만, 보유 중인 의상을 누르면 착용
                 if not self.progress.spend(price):
                     self.notify("게임머니 부족 또는 저장 오류")
@@ -2723,8 +2874,7 @@ class Room:
             step, bob = 0, 0
         spr = self.img_chara[(p.facing, step)]
         origin = (fx - spr.get_width() // 2, fy - spr.get_height() + round(SPR_SCALE) - bob)
-        screen.blit(spr, origin)
-        draw_outfit(screen, self.progress.outfit, spr, origin, p.facing)
+        draw_dressed_person(screen, self.progress.outfit, spr, origin, p.facing)
         draw_accessories(screen, self.progress, spr, origin, p.facing)
 
     def draw_debug(self, screen):
@@ -3173,10 +3323,11 @@ class InteractionController:
             screen.blit(room.img_shadow, (fx - room.img_shadow.get_width() // 2, fy - room.img_shadow.get_height() // 2))
         sx, sy = iso(spec["spot"][0], spec["spot"][1], spec["z"])
         origin = (round(sx - ax * SPR_SCALE), round(sy - ay * SPR_SCALE) + round(SPR_SCALE))
-        screen.blit(spr, origin)
         if self.action in ("sit", "eat", "desk_sit"):
             facing = "left" if spec["motion"] == "sit_left" else "right"
-            draw_outfit(screen, room.progress.outfit, spr, origin, facing)
+            draw_dressed_person(screen, room.progress.outfit, spr, origin, facing, seated=True)
+        else:
+            screen.blit(spr, origin)
         if self.action in ("sit", "eat", "desk_sit"):
             draw_accessories(screen, room.progress, spr, origin, facing)
         elif spec["motion"] in ("wash", "fridge", "toilet"):               # 이 동작들은 왼쪽을 보고 있음 (mirror 면 오른쪽)
