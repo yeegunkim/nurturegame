@@ -534,6 +534,9 @@ ACCESSORIES = {
 }
 ACC_SLOT_LABEL = {"head": "머리 장식", "face": "얼굴 장식"}
 ENERGY_DECAY_SECONDS = 15.0
+STATUS_CRISIS_COST = 100_000
+STATUS_CRISIS_RECOVERY = 50
+STATUS_CRISIS_LABELS = {"hygiene": "청결", "food": "포만감", "energy": "에너지", "bladder": "용변"}
 
 
 def rect_order(rects):
@@ -1128,8 +1131,8 @@ class ProfessorStore:
             safe_career_status()          # 실행 중에 파일이 지워졌을 때도 초기값으로 복구
         with self.path.open(encoding="utf-8-sig") as f:
             data = json.load(f)
-        if not isinstance(data, dict) or type(data.get("돈")) is not int or data["돈"] < 0:
-            raise ValueError("professor_save.json의 '돈'은 0 이상의 정수여야 합니다.")
+        if not isinstance(data, dict) or type(data.get("돈")) is not int:
+            raise ValueError("professor_save.json의 '돈'은 정수여야 합니다.")
         return data
 
     def refresh(self):
@@ -1170,6 +1173,22 @@ class ProfessorStore:
         except OSError as exc:
             self.error = str(exc)
             print("[상점 저장 실패]", exc, file=sys.stderr)
+            return False
+
+    def apply_status_penalty(self, restore_energy=False):
+        """일반 구매와 달리 잔액 부족으로 긴급 비용이 취소되지 않는다."""
+        if not self.refresh():
+            return False
+        data = dict(self.data)
+        data["돈"] -= STATUS_CRISIS_COST
+        if restore_energy:
+            data["에너지"] = STATUS_CRISIS_RECOVERY
+        try:
+            self._write(data)
+            return True
+        except OSError as exc:
+            self.error = str(exc)
+            print("[긴급 이벤트 저장 실패]", exc, file=sys.stderr)
             return False
 
     def restore_energy(self, amount):
@@ -1298,6 +1317,19 @@ class Progress:
 
     def spend(self, price):
         return self.store.spend(price)
+
+    def depleted_statuses(self):
+        return tuple(key for key in STATUS_CRISIS_LABELS
+                     if (value := getattr(self, key)) is not None and value <= 0)
+
+    def resolve_status_crisis(self, keys):
+        # 돈과 에너지는 공유 JSON에 한 번에 저장. 그 외 욕구는 기존 집 저장에 기록.
+        if not self.store.apply_status_penalty(restore_energy="energy" in keys):
+            return False
+        for key in keys:
+            if key != "energy":
+                setattr(self, key, STATUS_CRISIS_RECOVERY)
+        return True
 
     def tick(self, dt, sleeping=False):
         self.bladder = max(0, self.bladder - dt * 0.06)
@@ -2262,6 +2294,124 @@ class ComputerDesktop:
         self._text(screen,'G  '+room.progress.money_text,wallet.center,self.font,RETRO_LCD_DARK,'center')
 
 
+class StatusCrisis:
+    """상태 0 긴급 시나리오. 외부 이미지가 없을 때도 픽셀 장면을 직접 표시한다."""
+    def __init__(self, keys):
+        self.keys = keys
+        self.paid = False
+        self.page = 0
+        self.pages = []
+        if "hygiene" in keys:
+            self.pages.append(("neighbor", "아랫집 주민의 항의", (
+                "똑똑! 아래층에서 냄새가 너무 심하게 올라와요!",
+                "교수님은 급하게 전문 청소 업체를 불렀습니다.")))
+        if any(key != "hygiene" for key in keys):
+            self.pages.append(("ambulance", "긴급 병원 이송", (
+                "교수님이 몸 상태를 견디지 못하고 쓰러졌습니다.",
+                "119 구급차가 도착해 교수님을 병원으로 이송합니다.")))
+        self.title_font = pygame.font.SysFont("malgungothic", 32, bold=True)
+        self.font = pygame.font.SysFont("malgungothic", 22, bold=True)
+        self.small = pygame.font.SysFont("malgungothic", 17)
+        self.button = pygame.Rect(W - 280, H - 77, 230, 48)
+        self.art = {}
+
+    def _art(self, kind):
+        if kind in self.art:
+            return self.art[kind]
+        # 사용자가 별도 레트로 시나리오 PNG를 준비했다면 그대로 사용 가능.
+        path = BASE_DIR / "career" / "scenario_art" / ("status_" + kind + ".png")
+        if path.is_file():
+            try:
+                image = pygame.image.load(str(path)).convert_alpha()
+                self.art[kind] = image
+                return image
+            except (OSError, pygame.error):
+                pass
+        # 외부 파일에 의존하지 않는 320x120 레트로 픽셀 삽화.
+        a = pygame.Surface((320, 120))
+        d = pygame.draw
+        def r(c, x, y, w, h):
+            d.rect(a, c, (x, y, w, h))
+        ink = (39, 32, 43)
+        if kind == "neighbor":
+            a.fill((91, 79, 88))
+            r((153, 126, 102), 0, 0, 320, 93)
+            for y in range(10, 90, 19):
+                d.line(a, (136, 109, 91), (0, y), (320, y))
+            r((87, 65, 63), 0, 94, 320, 26)
+            r(ink, 38, 7, 79, 97); r((116, 81, 61), 43, 12, 69, 88)
+            r((151, 106, 72), 49, 18, 57, 76); r((239, 196, 99), 94, 58, 5, 5)
+            # 주민과 교수님: 계단 앞에서 항의하는 모습
+            for x, shirt in ((142, (119, 75, 76)), (230, (67, 110, 130))):
+                r(ink, x, 35, 25, 24); r((236, 186, 143), x+3, 38, 19, 19)
+                r((54, 43, 42), x+2, 33, 22, 8); r(ink, x+5, 46, 3, 3); r(ink, x+16, 46, 3, 3)
+                r(ink, x-4, 59, 33, 29); r(shirt, x-1, 61, 27, 24)
+                r(ink, x+1, 88, 10, 18); r(ink, x+15, 88, 10, 18)
+            r((236, 186, 143), 170, 60, 21, 6)
+            for x in (212, 223, 234):
+                d.lines(a, (143, 166, 91), False, [(x,28),(x-4,20),(x+2,13),(x-2,6)], 2)
+            r((252, 218, 122), 174, 18, 5, 14); r((252, 218, 122), 174, 35, 5, 5)
+        else:
+            a.fill((43, 52, 78))
+            for x, h in ((8, 62), (48, 78), (100, 49), (262, 74), (296, 55)):
+                r((65, 70, 91), x, 87-h, 29, h)
+                for y in range(91-h, 72, 12):
+                    r((167, 143, 100), x+5, y, 5, 5); r((167, 143, 100), x+17, y, 5, 5)
+            r((55, 50, 59), 0, 86, 320, 34)
+            for x in range(0, 320, 35): r((212, 192, 150), x, 113, 19, 2)
+            r(ink, 64, 38, 149, 61); r((235, 230, 215), 68, 42, 112, 48)
+            d.polygon(a, ink, [(178,45),(201,45),(224,65),(235,65),(235,98),(178,98)])
+            d.polygon(a, (235,230,215), [(181,49),(200,49),(220,68),(231,68),(231,92),(181,92)])
+            d.polygon(a, (104,164,183), [(186,52),(199,52),(214,66),(186,66)])
+            r((189, 57, 65), 68, 75, 163, 7)
+            r((189, 57, 65), 115, 49, 8, 21); r((189, 57, 65), 108, 56, 22, 7)
+            r((239, 71, 76), 100, 33, 23, 7); r((87, 170, 236), 128, 33, 23, 7)
+            for x in (94, 209):
+                d.circle(a, ink, (x,97), 13); d.circle(a, (137,140,150), (x,97), 6)
+            r((250, 235, 177), 229, 84, 6, 5)
+        self.art[kind] = a
+        return a
+
+    def handle(self, event, room):
+        pressed = (event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_RIGHT)
+                   or event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self.button.collidepoint(event.pos))
+        if not pressed:
+            return
+        if not self.paid:
+            room.pay_status_crisis()
+            return
+        if self.page + 1 < len(self.pages):
+            self.page += 1
+        else:
+            room.status_crisis = None
+
+    def draw(self, screen, room):
+        screen.fill((36, 31, 44))
+        retro_frame(screen, pygame.Rect(24, 20, W-48, H-40))
+        kind, title, lines = self.pages[self.page]
+        def text(value, font, color, x, y):
+            screen.blit(font.render(value, True, color), (x, y))
+        pygame.draw.rect(screen, RETRO_HEADER, (36, 32, W-72, 59))
+        text("긴급 생활 이벤트  |  " + title, self.title_font, RETRO_GOLD, 53, 42)
+        art = self._art(kind)
+        area = pygame.Rect(50, 104, W-100, 372)
+        screen.fill((45, 38, 50), area)
+        scale = min(area.width / art.get_width(), area.height / art.get_height())
+        image = pygame.transform.scale(art, (max(1, int(art.get_width()*scale)), max(1, int(art.get_height()*scale))))
+        screen.blit(image, image.get_rect(center=area.center))
+        pygame.draw.rect(screen, RETRO_DARK, area, 3)
+        text(" / ".join(STATUS_CRISIS_LABELS[k] for k in self.keys) + "  0 도달", self.small, (142, 55, 49), 55, 489)
+        for i, line in enumerate(lines):
+            text(line, self.font, RETRO_DARK, 55, 520+i*31)
+        if self.paid:
+            text(f"- {STATUS_CRISIS_COST:,}원  |  잔액: {room.progress.money_text}", self.font, (164, 47, 48), 55, 603)
+            text(f"0이 된 상태는 {STATUS_CRISIS_RECOVERY}까지 회복되었습니다.", self.small, RETRO_DARK, 55, 645)
+        else:
+            text("저장 실패: 아직 비용을 차감하지 못했습니다. 다시 시도해 주세요.", self.small, (164,47,48), 55, 614)
+        label = "저장 다시 시도" if not self.paid else ("다음 이야기" if self.page+1 < len(self.pages) else "집으로 돌아가기")
+        retro_button(screen, self.button, label, self.small, self.paid)
+
+
 class Room:
     def __init__(self):
         self._cache = {}                                                        # 집별 이미지 (한 번 읽은 뒤 재사용)
@@ -2274,6 +2424,7 @@ class Room:
         self.toast, self.toast_until = "", 0
         self._autosave_timer = 0.0
         self._wallet_refresh = -10000
+        self.status_crisis = None
         self.person = Person()
         self.img_chara = {}                                                     # 캐릭터 이미지 로딩 (방향, 걷기 단계)
         for facing in FACINGS:
@@ -2584,7 +2735,7 @@ class Room:
                                                     ("용변", self.progress.bladder, (66,108,145)))):
             yy = y+48+i*35
             text(label,x+22,yy,RETRO_LCD_DARK)
-            val = self.status_digits.render(f"{amount:03.0f}" if amount is not None else "---", True, RETRO_LCD_DARK)
+            val = self.status_digits.render(f"{math.ceil(amount):03d}" if amount is not None else "---", True, RETRO_LCD_DARK)
             screen.blit(val,val.get_rect(topright=(x+216,yy-1)))
             for j in range(10):
                 cell=pygame.Rect(x+23+j*19,yy+19,16,10)
@@ -2736,15 +2887,39 @@ class Room:
     def door_rect(self):
         return self.bg_layers["door"].get_bounding_rect(min_alpha=32)
 
+    def check_status_crisis(self):
+        if self.status_crisis is not None:
+            return True
+        keys = self.progress.depleted_statuses()
+        if not keys:
+            return False
+        self.status_crisis = StatusCrisis(keys)
+        self.pay_status_crisis()  # 확인 버튼을 누르기 전에 즉시 차감
+        return True
+
+    def pay_status_crisis(self):
+        event = self.status_crisis
+        if event is None or event.paid:
+            return
+        if self.progress.resolve_status_crisis(event.keys):
+            event.paid = True
+            self.save_game()
+
     def update(self, dt):
+        if self.status_crisis is not None:
+            return  # 시나리오 중에는 욕구 감소 및 일반 게임 진행 중지
         # 팝업이 열린 동안에도 같은 JSON 스냅샷을 갱신합니다.
         now = pygame.time.get_ticks()
         if now - self._wallet_refresh >= 250:
             self._wallet_refresh = now
             self.progress.store.refresh()
+        if self.check_status_crisis():
+            return
         if self.desktop or self.popup or self.menu or (self.research_story is not None and self.research_story.active):
             return
         self.progress.tick(dt, sleeping=self.interactions.action == "sleep")
+        if self.check_status_crisis():
+            return
         self._autosave_timer += dt
         if self._autosave_timer >= 15.0:
             self._autosave_timer = 0.0
@@ -2755,6 +2930,7 @@ class Room:
             p = self.person                                   # 방 밖으로 못 나가게 한 번 더 고정
             p.pos[0] = min(max(p.pos[0], 0.3), NX - 0.3)
             p.pos[1] = min(max(p.pos[1], 0.3), NY - 0.3)
+        self.check_status_crisis()  # 식사 직후 용변이 0이 되는 경우도 즉시 감지
 
 # === 가구 그리기와 캐릭터 앞뒤 순서 시작 ===
     def draw_img(self, screen, name):
@@ -2923,6 +3099,9 @@ class Room:
                     self._cover(screen, name)
 
     def draw(self, screen):
+        if self.status_crisis is not None:
+            self.status_crisis.draw(screen, self)
+            return
         screen.blit(self.img_town, (0, 0))                       # 주택가 배경
         screen.blit(self.img_bg, (0, 0))
         if self.mirror is not None:
@@ -3426,10 +3605,17 @@ def main():
         pygame.quit()
         return
     room = Room()
+    room.check_status_crisis()  # 저장된 상태가 이미 0인 경우 시작 즉시 발동
     running = True
     while running:
         dt = min(clock.tick(FPS) / 1000.0, 0.05)
         for e in pygame.event.get():
+            if room.status_crisis is not None:
+                if e.type == pygame.QUIT:
+                    running = False
+                else:
+                    room.status_crisis.handle(e, room)
+                continue
             if room.research_story is not None and room.research_story.active:
                 if e.type == pygame.QUIT:
                     running = False
@@ -3477,7 +3663,7 @@ def main():
                 elif not pygame.Rect(STATUS_RECT).inflate(10, 10).collidepoint(e.pos):
                     room.interactions.handle_click(e.pos)
         room.update(dt)
-        if room.menu:
+        if room.menu and room.status_crisis is None:
             room.menu.update(dt)
         room.draw(screen)
         pygame.display.flip()
