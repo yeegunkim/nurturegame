@@ -1,1624 +1,1620 @@
-"""
-- 실행:   pip install pygame   →   python MyLittleProfessor.py
-- 이미지: 이 파일과 같은 폴더의 img 폴더(하위 폴더별로 분류) 안 PNG 를 pygame.image.load("img/폴더/파일명.png") 로 불러옵니다.
-- 조작:   P 키 = 캐릭터 켜기/끄기,  F1 = 이동 가능 범위 표시,  ESC = 종료
-- 집 선택: 출근하기 버튼 아래 '집 선택' 버튼을 누르면 왼쪽에 목록(반지하 / 아파트 / 주택)이 펼쳐짐 (숫자키 1 / 2 / 3 도 가능).  선택한 집은 save.json 에 저장되어 다음 실행 때 그대로 열림
-- 버튼:   화면 오른쪽 위 '출근하기' 버튼(또는 G 키) = 미니게임 선택 창 열기 (◀ ▶ / 방향키 / 드래그로 넘기기, 카드 클릭 또는 Enter = 시작, ESC = 닫기)
-          게임 안에서 ESC(타이틀/결과 화면) = 선택 창으로 복귀. 게임 목록은 아래 MINIGAMES 에서 설정
-"""
-import heapq
-import json
-import math
-import os
+import pygame
 import random
 import sys
+import os
+import math
 
-import pygame
+# 이 파일이 import될 때(메인에서 pygame.init() 하기 전이어도) 폰트를 쓸 수 있게 합니다.
+pygame.font.init()
 
-# ----------------------------------------------------------------------------
+# ==========================================
 # 기본 설정
-# ----------------------------------------------------------------------------
+# ==========================================
+
 W, H = 1100, 720
-FPS = 60
-TW, TH = 96, 48            # 아이소메트릭 타일 가로/세로 픽셀
-NX, NY = 6, 6              # 방 크기 (정사각형, 6 x 6 칸)
-WALL_H = 160               # 벽 높이(px)
-FLOOR_T = 14               # 바닥 두께(px)
-OX = W // 2                # 방 기준점(가장 뒤쪽 모서리): 가로는 창 가운데
-# 세로: 벽 윗면(OY-WALL_H) ~ 바닥 아래(OY+(NX+NY)*TH/2+FLOOR_T) 의 가운데가 창 세로 가운데에 오도록 계산
-OY = H // 2 - ((NX + NY) * TH // 2 + FLOOR_T - WALL_H) // 2
-SPR_SCALE = 2.5            # 캐릭터 도트를 몇 배로 키워서 그릴지
-SHOW_PERSON = True
-MIRROR_Z0, MIRROR_H = 48, 47   # 욕실 거울: 아래쪽 높이 / 키 (세면대 수전 위에 오도록 낮춤)
+screen = None
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# 이미지는 디스플레이가 만들어진 뒤(Game.__init__)에 불러옵니다.
+PLAYER_IMAGE = None
+_sprite_cache = {}
 
 
-def iso(x, y, z=0.0):
-    """월드 좌표(타일 단위 x,y / 픽셀 단위 z) → 화면 좌표"""
-    return (OX + (x - y) * TW / 2, OY + (x + y) * TH / 2 - z)
+def load_assets():
+    """convert_alpha()는 display가 초기화된 뒤에만 쓸 수 있어서 여기서 불러옵니다."""
+    global PLAYER_IMAGE
+    path = os.path.join(BASE_DIR, "wong.png")
+
+    try:
+        PLAYER_IMAGE = pygame.image.load(path).convert_alpha()
+    except (pygame.error, FileNotFoundError):
+        print("wong.png 를 찾지 못해 임시 이미지를 사용합니다:", path)
+        PLAYER_IMAGE = pygame.Surface((18, 34), pygame.SRCALPHA)
+        PLAYER_IMAGE.fill((220, 73, 139))
+
+    _sprite_cache.clear()
 
 
-OBST = {                         # 이동 불가 영역 (x0, y0, x1, y1)
-    "bed":      (3.45, 0.15, 4.85, 2.55),
-    "toilet":   (1.55, 0.08, 2.05, 0.75),
-    "sink":     (0.08, 1.55, 0.60, 2.15),
-    "shower":   (0.05, 0.05, 1.25, 1.25),
-    "wallA":    (2.35, 0.00, 2.55, 2.55),
-    "wallB1":   (0.00, 2.35, 1.00, 2.55),
-    "wallB2":   (2.00, 2.35, 2.55, 2.55),
-    "counter":  (0.08, 3.00, 0.78, 5.00),
-    "fridge":   (0.08, 5.10, 0.80, 5.80),
-    "dining":   (1.50, 3.50, 2.30, 4.30),
-    "chair":    (2.38, 3.70, 2.78, 4.10),     # 식탁 옆 의자
-}
-BX, BY = 3.45, 0.15              # 침대 기준점
+def korean_font(size, bold=False):
+    candidates = [
+        "malgungothic",
+        "맑은 고딕",
+        "AppleGothic",
+        "NanumGothic",
+        "Noto Sans CJK KR",
+        "arial"
+    ]
+
+    for name in candidates:
+        path = pygame.font.match_font(name, bold=bold)
+        if path:
+            return pygame.font.Font(path, size)
+
+    return pygame.font.Font(None, size)
 
 
-# ----------------------------------------------------------------------------
-# 길찾기: 가구(OBST)를 피해 걷기  (0.5칸 간격 격자 + 다익스트라 + 경로 단순화)
-# ----------------------------------------------------------------------------
-GRID = 0.5
-WALL_MARGIN = 0.34             # 주택 칸막이(p_ 로 시작하는 벽)와 캐릭터 사이 최소 거리
+FONT = korean_font(25)
+SMALL = korean_font(19)
+TITLE = korean_font(65, True)
+BIG = korean_font(52, True)
+
+WHITE = (255, 255, 255)
+INK = (67, 42, 69)
+PINK = (255, 143, 189)
+DARK_PINK = (220, 73, 139)
+LIGHT = (255, 231, 241)
+PALE = (255, 245, 249)
+PURPLE = (156, 112, 166)
+RED = (232, 75, 111)
+
+HORIZON = 175
+ROAD_BOTTOM = 740
+ROAD_CENTER = W // 2
+
+PLAYER_Y = 570
+PLAYER_MIN = 330
+PLAYER_MAX = 770
+
+INTRO_DURATION = 15.0
+ENDING_DURATION = 7.2
+FADE_IN_TIME = 0.6
+
+# 탈출에 성공했을 때 받는 코인
+COIN_REWARD_WIN = 500
+
+intro_elapsed = 0.0
+ending_elapsed = 0.0
+fade_in = 0.0
 
 
-def blocked(x, y, m=0.22):
-    """(x,y) 가 방 밖이거나 가구/칸막이에 너무 가까우면 True (m = 캐릭터 반지름)"""
-    if x < 0.3 or x > NX - 0.3 or y < 0.3 or y > NY - 0.3:
-        return True
-    for name, (x0, y0, x1, y1) in OBST.items():
-        mm = WALL_MARGIN if name.startswith("p_") else m       # 칸막이(벽)는 몸이 벽 그림에 겹치지 않게 더 멀리 띄움
-        if x0 - mm <= x <= x1 + mm and y0 - mm <= y <= y1 + mm:
-            return True
-    return False
+# ==========================================
+# 공통 유틸
+# ==========================================
+
+def clamp01(v):
+    return max(0.0, min(1.0, v))
 
 
-def wall_between(a, b):
-    """a-b 직선이 벽(칸막이: 이름이 p_ 또는 wall 로 시작)을 가로지르면 True"""
-    n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05))
-    for i in range(n + 1):
-        x = a[0] + (b[0] - a[0]) * i / n
-        y = a[1] + (b[1] - a[1]) * i / n
-        for name, (x0, y0, x1, y1) in OBST.items():
-            if name.startswith(("p_", "wall")) and x0 <= x <= x1 and y0 <= y <= y1:
-                return True
-    return False
+def smoothstep(v):
+    v = clamp01(v)
+    return v * v * (3 - 2 * v)
 
 
-def seg_clear(a, b):
-    n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.08))
-    for i in range(n + 1):
-        if blocked(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n):
-            return False
-    return True
+def draw_with_alpha(fn, alpha):
+    """fn()이 그리는 내용을 alpha(0~1)만큼 투명하게 화면에 합성합니다."""
+    global screen
+
+    layer = pygame.Surface((W, H), pygame.SRCALPHA)
+    previous = screen
+    screen = layer
+    fn()
+    screen = previous
+
+    layer.set_alpha(int(255 * clamp01(alpha)))
+    screen.blit(layer, (0, 0))
 
 
-_NODES, _ADJ = None, None
+# ==========================================
+# 공통 UI
+# ==========================================
+
+def text(msg, font, color, x, y, center=False):
+    surf = font.render(str(msg), True, color)
+    rect = surf.get_rect()
+
+    if center:
+        rect.center = (x, y)
+    else:
+        rect.topleft = (x, y)
+
+    screen.blit(surf, rect)
 
 
-def _graph():
-    global _NODES, _ADJ
-    if _NODES is None:
-        pts = [(i * GRID, j * GRID) for i in range(1, int(NX / GRID)) for j in range(1, int(NY / GRID))]
-        _NODES = [p for p in pts if not blocked(*p)]
-        _ADJ = {i: [] for i in range(len(_NODES))}
-        for i, a in enumerate(_NODES):
-            for j in range(i + 1, len(_NODES)):
-                b = _NODES[j]
-                d = math.hypot(a[0] - b[0], a[1] - b[1])
-                if d <= GRID * 1.5 and seg_clear(a, b):          # 바로 옆 칸(대각선 포함)끼리만 연결
-                    _ADJ[i].append((j, d))
-                    _ADJ[j].append((i, d))
-    return _NODES, _ADJ
+def panel(rect, fill=WHITE, border=(255, 190, 215), radius=22, width=3):
+    pygame.draw.rect(screen, fill, rect, border_radius=radius)
+    pygame.draw.rect(screen, border, rect, width, border_radius=radius)
 
 
-def plan(s, g):
-    """s 에서 g 까지 가구를 피해 가는 경유점 목록 (g 포함). 갈 수 없으면 None."""
-    s, g = tuple(s), tuple(g)
-    if seg_clear(s, g):
-        return [g]
-    nodes, adj = _graph()
-    dist, prev, heap = {}, {}, []
-    for i, h in enumerate(nodes):
-        if math.hypot(h[0] - s[0], h[1] - s[1]) <= 1.3 and seg_clear(s, h):
-            dist[i] = math.hypot(h[0] - s[0], h[1] - s[1])
-            heapq.heappush(heap, (dist[i], i))
-    goal = {i: math.hypot(h[0] - g[0], h[1] - g[1]) for i, h in enumerate(nodes)
-            if math.hypot(h[0] - g[0], h[1] - g[1]) <= 1.3 and seg_clear(h, g)}
-    best, best_i = None, None
-    while heap:
-        d, i = heapq.heappop(heap)
-        if d > dist.get(i, 1e9):
-            continue
-        if i in goal and (best is None or d + goal[i] < best):
-            best, best_i = d + goal[i], i
-        for j, w in adj[i]:
-            if d + w < dist.get(j, 1e9):
-                dist[j], prev[j] = d + w, i
-                heapq.heappush(heap, (d + w, j))
-    if best_i is None:
-        return None
-    chain, i = [], best_i
-    while True:
-        chain.append(nodes[i])
-        if i not in prev:
-            break
-        i = prev[i]
-    pts = [s] + chain[::-1] + [g]
-    out, i = [], 0                                   # 경로 단순화: 바로 갈 수 있는 가장 먼 점으로 건너뜀
-    while i < len(pts) - 1:
-        j = len(pts) - 1
-        while j > i + 1 and not seg_clear(pts[i], pts[j]):
-            j -= 1
-        out.append(pts[j])
-        i = j
+def button(rect, label):
+    pygame.draw.rect(
+        screen,
+        (235, 177, 202),
+        (rect.x, rect.y + 5, rect.w, rect.h),
+        border_radius=17
+    )
+
+    pygame.draw.rect(screen, DARK_PINK, rect, border_radius=17)
+    pygame.draw.rect(screen, (255, 190, 215), rect, 3, border_radius=17)
+
+    text(label, FONT, WHITE, rect.centerx, rect.centery, True)
+
+
+def heart(x, y, size, color):
+    pts = [
+        (x, y + size * .35),
+        (x - size * .5, y - size * .05),
+        (x - size * .48, y - size * .35),
+        (x - size * .25, y - size * .48),
+        (x, y - size * .25),
+        (x + size * .25, y - size * .48),
+        (x + size * .48, y - size * .35),
+        (x + size * .5, y - size * .05)
+    ]
+
+    pygame.draw.polygon(screen, color, pts)
+
+
+def draw_pixel_person(x, y, scale=1.0):
+    target_w = max(1, int(18 * 3 * scale))
+    target_h = max(1, int(34 * 3 * scale))
+
+    key = (target_w, target_h)
+    sprite = _sprite_cache.get(key)
+
+    if sprite is None:
+        if len(_sprite_cache) > 64:
+            _sprite_cache.clear()
+
+        sprite = pygame.transform.scale(PLAYER_IMAGE, key)
+        _sprite_cache[key] = sprite
+
+    screen.blit(
+        sprite,
+        (int(x - target_w / 2), int(y - target_h + 8 * scale))
+    )
+
+
+def cinematic_text(message, x, y, alpha=255, size=30):
+    font = korean_font(size, True)
+
+    outline = font.render(message, True, (30, 23, 35))
+    outline.set_alpha(alpha)
+
+    surf = font.render(message, True, WHITE)
+    surf.set_alpha(alpha)
+
+    rect = surf.get_rect(center=(x, y))
+
+    for dx, dy in [
+        (-2, 0), (2, 0), (0, -2), (0, 2),
+        (-2, -2), (2, 2), (-2, 2), (2, -2)
+    ]:
+        screen.blit(outline, rect.move(dx, dy))
+
+    screen.blit(surf, rect)
+
+
+def timed_text(t, start, end, message, x, y, size=30,
+               fade=0.35, fade_out=True):
+    """start~end 구간에만 보이고, 부드럽게 나타났다가(필요하면) 사라지는 자막."""
+    if t < start or t > end:
+        return
+
+    a = smoothstep((t - start) / fade)
+
+    if fade_out:
+        a = min(a, smoothstep((end - t) / fade))
+
+    alpha = int(255 * a)
+
+    if alpha > 0:
+        cinematic_text(message, x, y, alpha, size)
+
+
+# ==========================================
+# 오프닝 1 - 교수실
+# ==========================================
+
+def cinematic_office(t):
+    screen.fill((29, 25, 37))
+
+    pygame.draw.rect(screen, (35, 45, 68), (0, 0, W, 400))
+    pygame.draw.rect(screen, (64, 75, 104), (65, 45, 410, 300))
+    pygame.draw.rect(screen, (30, 39, 65), (80, 60, 380, 270))
+
+    for i in range(10):
+        x = 95 + i * 36
+        height = 50 + (i * 23) % 130
+
+        pygame.draw.rect(
+            screen,
+            (24, 29, 49),
+            (x, 320 - height, 25, height)
+        )
+
+        pygame.draw.rect(
+            screen,
+            (255, 194, 120),
+            (x + 5, 295 - height, 7, 9)
+        )
+
+    pygame.draw.rect(screen, (105, 88, 105), (65, 45, 410, 300), 7)
+
+    pygame.draw.rect(screen, (75, 57, 76), (0, 350, W, 370))
+
+    pygame.draw.rect(screen, (65, 43, 59), (790, 100, 230, 350))
+    pygame.draw.rect(screen, (110, 76, 94), (790, 100, 230, 12))
+
+    for i in range(4):
+        y = 150 + i * 65
+        pygame.draw.rect(screen, (112, 72, 95), (805, y, 200, 7))
+
+        for j in range(6):
+            x = 815 + j * 32
+            colors = [
+                (170, 103, 128),
+                (93, 110, 145),
+                (191, 148, 110),
+                (110, 130, 115)
+            ]
+
+            pygame.draw.rect(
+                screen,
+                colors[(i + j) % len(colors)],
+                (x, y - 35, 22, 34)
+            )
+
+    pygame.draw.rect(screen, (100, 64, 73), (220, 490, 660, 35))
+    pygame.draw.rect(screen, (65, 43, 53), (250, 525, 30, 195))
+    pygame.draw.rect(screen, (65, 43, 53), (820, 525, 30, 195))
+
+    pygame.draw.rect(screen, (238, 225, 212), (350, 455, 160, 30))
+    pygame.draw.rect(screen, (230, 217, 205), (375, 430, 120, 25))
+
+    pygame.draw.rect(screen, (35, 35, 44), (550, 370, 150, 115))
+    pygame.draw.rect(screen, (115, 143, 166), (558, 378, 134, 95))
+    pygame.draw.rect(screen, (50, 45, 58), (610, 485, 18, 25))
+
+    pygame.draw.circle(screen, (235, 225, 208), (620, 150), 52)
+    pygame.draw.circle(screen, (80, 63, 75), (620, 150), 52, 5)
+
+    pygame.draw.line(screen, (50, 45, 50), (620, 150), (620, 112), 4)
+    pygame.draw.line(screen, (50, 45, 50), (620, 150), (645, 150), 3)
+
+    text("18:58", korean_font(20, True), (60, 48, 60), 620, 190, True)
+
+    draw_pixel_person(450, 505, 2.3)
+
+    pygame.draw.polygon(
+        screen,
+        (220, 180, 120),
+        [(110, 380), (230, 380), (190, 270), (145, 270)]
+    )
+
+    pygame.draw.circle(screen, (255, 204, 125), (170, 310), 75, 2)
+
+    glow = pygame.Surface((W, H), pygame.SRCALPHA)
+    pygame.draw.circle(glow, (255, 194, 120, 25), (170, 320), 160)
+    screen.blit(glow, (0, 0))
+
+    timed_text(t, 0.3, 2.5, "오늘 업무도 드디어 끝나가네...", 550, 390, size=32)
+    timed_text(t, 2.7, 99, "슬슬 퇴근 준비를 해볼까?", 550, 390,
+               size=33, fade_out=False)
+
+
+# ==========================================
+# 오프닝 2 - 시계
+# ==========================================
+
+def cinematic_clock(t):
+    screen.fill((20, 19, 29))
+
+    glow = pygame.Surface((W, H), pygame.SRCALPHA)
+    pygame.draw.circle(glow, (255, 180, 110, 35), (550, 320), 300)
+    screen.blit(glow, (0, 0))
+
+    # 시계 본체
+    pygame.draw.circle(screen, (232, 220, 202), (550, 320), 185)
+    pygame.draw.circle(screen, (80, 65, 72), (550, 320), 185, 12)
+
+    # 시계 눈금
+    for i in range(60):
+        angle = math.radians(i * 6)
+
+        outer_x = 550 + math.sin(angle) * 170
+        outer_y = 320 - math.cos(angle) * 170
+
+        if i % 5 == 0:
+            inner_length = 150
+            line_width = 5
+        else:
+            inner_length = 160
+            line_width = 2
+
+        inner_x = 550 + math.sin(angle) * inner_length
+        inner_y = 320 - math.cos(angle) * inner_length
+
+        pygame.draw.line(
+            screen,
+            (70, 55, 65),
+            (inner_x, inner_y),
+            (outer_x, outer_y),
+            line_width
+        )
+
+    # 18:58에서 18:59로 넘어가는 진행도 (부드럽게 가속/감속)
+    progress = smoothstep(t / 1.8)
+
+    # 분침: 58분에서 59분까지 이동
+    minute = 58 + progress
+
+    minute_angle = math.radians((minute % 60) * 6)
+
+    minute_x = 550 + math.sin(minute_angle) * 140
+    minute_y = 320 - math.cos(minute_angle) * 140
+
+    pygame.draw.line(
+        screen,
+        (70, 55, 65),
+        (550, 320),
+        (minute_x, minute_y),
+        7
+    )
+
+    # 시침도 분침에 맞춰 조금씩 이동
+    hour_position = 6 + minute / 60
+    hour_angle = math.radians((hour_position % 12) * 30)
+
+    hour_x = 550 + math.sin(hour_angle) * 95
+    hour_y = 320 - math.cos(hour_angle) * 95
+
+    pygame.draw.line(
+        screen,
+        (70, 55, 65),
+        (550, 320),
+        (hour_x, hour_y),
+        10
+    )
+
+    pygame.draw.circle(screen, (70, 55, 65), (550, 320), 12)
+
+    # 디지털 시계
+    clock_text = "18:58" if t < 1.8 else "18:59"
+
+    pygame.draw.rect(
+        screen,
+        (28, 27, 35),
+        (410, 540, 280, 80),
+        border_radius=12
+    )
+
+    text(
+        clock_text,
+        korean_font(55, True),
+        (255, 220, 160),
+        550, 580, True
+    )
+
+    # 대사
+    timed_text(t, 0.1, 1.8, "어...? 잠깐만...", 550, 85, size=34)
+    timed_text(t, 1.8, 3.0, "어? 벌써 퇴근 시간이잖아!", 550, 85, size=33)
+    timed_text(t, 3.0, 99, "빨리 가야겠다!!", 550, 85,
+               size=38, fade_out=False)
+
+    if t >= 3.0:
+        grow = smoothstep((t - 3.0) / 0.4)
+        pulse = 5 + 2 * math.sin(t * 8)
+
+        for i in range(8):
+            angle = math.radians(i * 45)
+            x = 550 + math.cos(angle) * 230
+            y = 320 + math.sin(angle) * 230
+
+            pygame.draw.circle(
+                screen,
+                (255, 210, 130),
+                (int(x), int(y)),
+                max(1, int(pulse * grow))
+            )
+
+
+# ==========================================
+# 학교 정문 배경 (오프닝 3 / 엔딩 공용)
+# ==========================================
+
+def draw_gate_background():
+    screen.fill((35, 34, 60))
+
+    pygame.draw.rect(screen, (49, 52, 88), (0, 0, W, 440))
+    pygame.draw.circle(screen, (211, 125, 135), (550, 375), 160)
+
+    pygame.draw.rect(screen, (45, 43, 56), (0, 440, W, 280))
+
+    pygame.draw.rect(screen, (90, 82, 105), (55, 180, 260, 300))
+    pygame.draw.rect(screen, (90, 82, 105), (785, 180, 260, 300))
+
+    for x in (90, 160, 230, 820, 890, 960):
+        pygame.draw.rect(screen, (255, 218, 163), (x, 240, 35, 45))
+        pygame.draw.rect(screen, (255, 218, 163), (x, 330, 35, 45))
+
+    pygame.draw.rect(screen, (185, 166, 165), (310, 250, 55, 270))
+    pygame.draw.rect(screen, (185, 166, 165), (735, 250, 55, 270))
+
+    pygame.draw.rect(screen, (180, 155, 166), (365, 260, 370, 30))
+
+    pygame.draw.rect(screen, (245, 229, 215), (395, 200, 310, 65))
+    pygame.draw.rect(screen, (110, 75, 95), (395, 200, 310, 65), 4)
+
+    text(
+        "KANGNAM UNIVERSITY",
+        korean_font(20, True),
+        (85, 65, 85),
+        550, 233, True
+    )
+
+    pygame.draw.polygon(
+        screen,
+        (85, 78, 94),
+        [(430, 520), (670, 520), (900, 720), (200, 720)]
+    )
+
+    pygame.draw.line(
+        screen,
+        (255, 218, 160),
+        (550, 530),
+        (550, 720),
+        6
+    )
+
+
+# ==========================================
+# 오프닝 3 - 학교 정문
+# ==========================================
+
+def cinematic_gate(t):
+    draw_gate_background()
+
+    draw_pixel_person(550, 615, 2.0)
+
+    timed_text(t, 0.4, 2.9, "드디어 퇴근이다!", 550, 115, size=40)
+    timed_text(t, 2.9, 99, "자, 이제 탈출해 볼까?", 550, 115,
+               size=37, fade_out=False)
+
+
+# ==========================================
+# 오프닝 전체 재생
+# ==========================================
+
+INTRO_SCENES = [cinematic_office, cinematic_clock, cinematic_gate]
+
+# 각 장면이 시작되는 시간. 다음 장면은 INTRO_XFADE 동안 이전 장면 위로 서서히 겹쳐집니다.
+INTRO_STARTS = [0.0, 4.4, 8.9]
+INTRO_XFADE = 0.7
+
+
+def render_scene(index, local_t):
+    """장면 하나를 그려서 (천천히 확대되는) Surface로 돌려줍니다."""
+    global screen
+
+    surf = pygame.Surface((W, H))
+
+    previous = screen
+    screen = surf
+    INTRO_SCENES[index](local_t)
+    screen = previous
+
+    # 장면 시작부터 끝까지 끊김 없이 이어지는 느린 줌인
+    zoom = 1.0 + 0.012 * local_t
+
+    new_w = int(W * zoom)
+    new_h = int(H * zoom)
+
+    if new_w <= W and new_h <= H:
+        return surf
+
+    scaled = pygame.transform.smoothscale(surf, (new_w, new_h))
+
+    out = pygame.Surface((W, H))
+    out.blit(scaled, ((W - new_w) // 2, (H - new_h) // 2))
     return out
 
 
-def screen_facing(dx, dy, prev):
-    """월드 이동 방향(dx,dy) → 화면에서 보이는 방향.  아이소메트릭 축(↘ +x, ↙ +y)을 화면 방향으로 환산:
-    ↘ 오른쪽, ↙ 왼쪽(= 아래쪽 모습), ↖ 왼쪽, ↗ 오른쪽, 화면 세로 이동(dx==dy)은 아래/위"""
-    e = 1e-6
-    if abs(dx) < e and abs(dy) < e:
-        return prev
-    if abs(dx) > abs(dy) + e:
-        return "right" if dx > 0 else "left"
-    if abs(dy) > abs(dx) + e:
-        return "down" if dy > 0 else "up"
-    if abs(dx - dy) < e:
-        return "down" if dx > 0 else "up"
-    return "right" if dx > 0 else "left"
+def draw_intro(elapsed):
+    index = 0
 
+    for i, start in enumerate(INTRO_STARTS):
+        if elapsed >= start:
+            index = i
 
-class Person:
-    FAST_SPEED = 1.8                                # 클릭해서 동작하러 갈 때 속도
-    SPEED = 1.1                                     # 타일/초
+    frame = render_scene(index, elapsed - INTRO_STARTS[index])
 
-    def __init__(self):
-        self.pos = [3.8, 3.4]
-        self.facing = "down"
-        self.state, self.timer = "idle", 1.5
-        self.path = []
-        self.t = 0.0
+    # 장면 전환: 이전 장면과 크로스페이드
+    if index > 0:
+        since = elapsed - INTRO_STARTS[index]
 
-    def decide(self):
-        if random.random() < 0.3:
-            self.idle(random.uniform(1.5, 3.5))
-        else:
-            self.wander()
+        if since < INTRO_XFADE:
+            previous_frame = render_scene(
+                index - 1,
+                elapsed - INTRO_STARTS[index - 1]
+            )
 
-    def idle(self, sec):
-        self.state, self.timer = "idle", sec
+            frame.set_alpha(int(255 * smoothstep(since / INTRO_XFADE)))
+            previous_frame.blit(frame, (0, 0))
+            frame = previous_frame
 
-    def wander(self):
-        for _ in range(80):
-            q = (random.uniform(0.5, NX - 0.5), random.uniform(0.5, NY - 0.5))
-            if blocked(*q) or math.hypot(q[0] - self.pos[0], q[1] - self.pos[1]) < 1.2:
-                continue
-            path = plan(self.pos, q)
-            if path:
-                self.path, self.state = path, "walk"
-                return
-        self.idle(1.5)
+    screen.blit(frame, (0, 0))
 
-    def update(self, dt, *, allow_pause=True, fast=False):
-        self.t += dt
-        if self.state == "idle":
-            self.timer -= dt
-            if self.timer <= 0:
-                self.decide()
-            return
-        tx, ty = self.path[0]
-        dx, dy = tx - self.pos[0], ty - self.pos[1]
-        dist = math.hypot(dx, dy)
-        step = (self.FAST_SPEED if fast else self.SPEED) * dt
-        if dist <= step:
-            self.pos = [tx, ty]
-            self.path.pop(0)
-            if not self.path:
-                self.idle(random.uniform(1.0, 3.0))
-        else:
-            self.pos[0] += dx / dist * step
-            self.pos[1] += dy / dist * step
-            self.facing = screen_facing(dx, dy, self.facing)
-        if allow_pause and self.state == "walk" and random.random() < 0.15 * dt:     # 가끔 멈춤
-            self.idle(random.uniform(0.8, 2.0))
+    pygame.draw.rect(screen, (0, 0, 0), (0, 0, W, 55))
+    pygame.draw.rect(screen, (0, 0, 0), (0, H - 55, W, 55))
 
-    def feet(self):
-        return iso(self.pos[0], self.pos[1], 0)
+    fade_alpha = 0
 
+    if elapsed < 1:
+        fade_alpha = int(255 * (1 - smoothstep(elapsed)))
 
-def walkable(x, y):
-    return not blocked(x, y)
+    elif elapsed > INTRO_DURATION - 0.8:
+        fade_alpha = int(
+            255 * smoothstep((elapsed - (INTRO_DURATION - 0.8)) / 0.8)
+        )
 
+    fade_alpha = max(0, min(255, fade_alpha))
 
-# ----------------------------------------------------------------------------
-# 이미지 (이 파일과 같은 폴더의 img 폴더 안 PNG)
-#   IMG_POS : 각 PNG 를 화면에 그릴 왼쪽 위 좌표 (x, y)
-#   IMG_DIR : 각 PNG 가 들어 있는 하위 폴더
-#   IMG_KEY : 그리는 순서 (작을수록 뒤쪽 = 먼저 그림)
-# ----------------------------------------------------------------------------
-IMG_POS = {
-    'bed': (593, 339),
-    'kitchen': (313, 228),
-    'fridge': (275, 321),
-    'dining': (415, 379),
-    'chair': (467, 395),
-    'toilet': (588, 298),
-    'sink': (450, 296),
-    'shower_base': (492, 179),
-    'wall_bj_0': (639, 305),
-    'wall_bj_1': (615, 317),
-    'wall_bj_2': (591, 329),
-    'wall_bj_3': (567, 341),
-    'wall_bj_4': (540, 353),
-    'wall_bj_5': (428, 305),
-    'wall_bj_6': (452, 317),
-    'wall_bj_7': (524, 353),
-    'glass': (490, 203),
-}
+    if fade_alpha > 0:
+        fade = pygame.Surface((W, H))
+        fade.fill((0, 0, 0))
+        fade.set_alpha(fade_alpha)
+        screen.blit(fade, (0, 0))
 
-IMG_DIR = {                   # img 폴더 안의 하위 폴더
-    'bed': 'furniture/bedroom',
-    'kitchen': 'furniture/kitchen',
-    'fridge': 'furniture/kitchen',
-    'dining': 'furniture/kitchen',
-    'chair': 'furniture/kitchen',
-    'toilet': 'furniture/bathroom',
-    'sink': 'furniture/bathroom',
-    'shower_base': 'furniture/bathroom',
-    'glass': 'furniture/bathroom',
-    'wall_bj_0': 'background/partition',
-    'wall_bj_1': 'background/partition',
-    'wall_bj_2': 'background/partition',
-    'wall_bj_3': 'background/partition',
-    'wall_bj_4': 'background/partition',
-    'wall_bj_5': 'background/partition',
-    'wall_bj_6': 'background/partition',
-    'wall_bj_7': 'background/partition',
-}
-
-IMG_KEY = {
-    'bed': 2.45,
-    'kitchen': 3.3,
-    'fridge': 6.4,
-    'dining': 5.8,
-    'chair': 6.5,
-    'toilet': 2.2,
-    'sink': 2.2,
-    'shower_base': 1.0,
-    'wall_bj_0': 2.7,
-    'wall_bj_1': 3.2,
-    'wall_bj_2': 3.7,
-    'wall_bj_3': 4.2,
-    'wall_bj_4': 4.7,
-    'wall_bj_5': 2.7,
-    'wall_bj_6': 3.2,
-    'wall_bj_7': 4.7,
-    'glass': 1.05,
-}
-
-# ----------------------------------------------------------------------------
-# 집(방) 종류: 반지하(원룸) / 아파트(투룸) / 주택(쓰리룸, 준비 중)
-#   집마다 방 크기·배경화면·가구 배치·이동 불가 영역이 다르며, apply_house() 가 위의 전역값(NX, NY, OX, OY, OBST, IMG_*)을 통째로 바꿔 끼움.
-#   depth = "key"  : 가구마다 IMG_KEY 숫자로 그리는 순서를 정함 (반지하 방식)
-#   depth = "rect" : 가구가 차지한 영역(x0,y0,x1,y1)끼리 앞뒤를 계산해서 정함 (긴 칸막이가 있는 아파트용)
-# ----------------------------------------------------------------------------
-APT_ITEMS = [          # (이름, 그릴 왼쪽 위 좌표, 바닥 차지 영역 x0,y0,x1,y1, 그리기 방식)
-    ('wall_bedroom_1', (416, 296), (4.3, 0, 4.5, 3.6), 'sorted'),
-    ('wall_bedroom_2', (348, 404), (4.3, 4.5, 4.5, 5), 'sorted'),
-    ('wall_bath_1', (435, 378), (4.5, 3.2, 6.5, 3.4), 'sorted'),
-    ('wall_bath_2', (579, 450), (7.5, 3.2, 7.9, 3.4), 'sorted'),
-    ('wall_bath_3', (598, 378), (7.7, 0, 7.9, 3.2), 'sorted'),
-    ('shower_base', (540, 227), (4.55, 0.05, 5.75, 1.25), 'sorted'),
-    ('glass', (538, 251), (4.55, 0.05, 5.75, 1.25), 'sorted'),
-    ('toilet', (484, 356), (4.58, 1.95, 5.25, 2.45), 'sorted'),
-    ('sink', (512, 337), (4.58, 1.25, 5.1, 1.85), 'sorted'),
-    ('fridge', (630, 383), (8.08, 2.2, 8.8, 2.9), 'sorted'),
-    ('dining', (727, 463), (9.5, 1.5, 10.3, 2.3), 'sorted'),
-    ('chair', (711, 481), (9.7, 2.45, 10.1, 2.85), 'sorted'),
-    ('bed', (288, 213), (0.15, 0.7, 2.55, 2.1), 'sorted'),
-    ('kitchen_a', (660, 285), (8.0, 0, 8.7, 2.2), 'sorted'),
-    ('kitchen_b', (766, 297), (8.7, 0, 10.4, 0.7), 'sorted'),
-]
-
-APT_OBST = {
-    "bed":      (0.10, 0.65, 2.60, 2.15),
-    "wallA1":   (4.30, 0.00, 4.50, 3.60),       # 침실 | 욕실·거실 칸막이 (문 틈 y 3.6~4.5)
-    "wallA2":   (4.30, 4.50, 4.50, 5.00),
-    "wallB1":   (4.50, 3.20, 6.50, 3.40),       # 욕실 앞벽 (문 틈 x 6.5~7.5)
-    "wallB2":   (7.50, 3.20, 7.90, 3.40),
-    "wallB3":   (7.70, 0.00, 7.90, 3.20),       # 욕실 오른쪽 벽
-    "shower":   (4.55, 0.05, 5.75, 1.25),
-    "sink":     (4.58, 1.25, 5.10, 1.85),
-    "toilet":   (4.58, 1.95, 5.25, 2.45),
-    "kitchenA": (8.00, 0.00, 8.70, 2.20),       # ㄱ자 주방 (세로 다리)
-    "kitchenB": (8.70, 0.00, 10.40, 0.70),      # ㄱ자 주방 (가로 다리, 싱크대)
-    "fridge":   (8.08, 2.20, 8.80, 2.90),
-    "dining":   (9.50, 1.50, 10.30, 2.30),
-    "chair":    (9.70, 2.45, 10.10, 2.85),
-}
-
-HOUSE_ITEMS = [          # 주택(쓰리룸): (이름, 그릴 왼쪽 위 좌표, 바닥 차지 영역, 그리기 방식)
-    ('wall_bath_front', (492, 249), (3.0, 0.0, 3.2, 3.2), 'sorted'),
-    ('wall_bath_side_1', (348, 249), (0.0, 3.0, 1.0, 3.2), 'sorted'),
-    ('wall_bath_side_2', (444, 297), (2.0, 3.0, 3.0, 3.2), 'sorted'),
-    ('wall_room_a', (272, 287), (0.0, 4.6, 3.6, 4.8), 'sorted'),
-    ('wall_room_a2', (492, 398), (4.6, 4.6, 5.2, 4.8), 'sorted'),
-    ('wall_room_mid', (368, 412), (5.2, 4.6, 5.4, 8.0), 'sorted'),
-    ('wall_room_b', (531, 417), (5.4, 4.6, 8.4, 4.8), 'sorted'),
-    ('wall_room_b2', (723, 513), (9.4, 4.6, 10.0, 4.8), 'sorted'),
-    ('shower_base', (444, 107), (0.05, 0.05, 1.25, 1.25), 'sorted'),
-    ('glass', (442, 131), (0.05, 0.05, 1.25, 1.25), 'sorted'),
-    ('toilet', (388, 236), (0.08, 1.95, 0.75, 2.45), 'sorted'),
-    ('sink', (416, 217), (0.08, 1.25, 0.6, 1.85), 'sorted'),
-    ('kitchen_a', (559, 163), (3.4, 0, 4.1, 2.2), 'sorted'),
-    ('kitchen_b', (665, 175), (4.1, 0, 5.8, 0.7), 'sorted'),
-    ('fridge', (524, 258), (3.38, 2.2, 4.1, 2.9), 'sorted'),
-    ('dining', (626, 331), (4.7, 1.3, 5.5, 2.1), 'sorted'),
-    ('chair', (610, 349), (4.9, 2.25, 5.3, 2.65), 'sorted'),
-    ('bed', (182, 314), (0.15, 5.4, 2.55, 6.8), 'sorted'),
-    ('desk', (447, 467), (6.15, 5.5, 7.0, 7.3), 'sorted'),
-    ('desk_chair', (456, 460), (5.65, 6.2, 6.05, 6.6), 'sorted'),
-]
-
-HOUSE_OBST = {
-    'p_bath_f': (3.0, 0.0, 3.2, 3.2),
-    'p_bath_s1': (0.0, 3.0, 1.0, 3.2),
-    'p_bath_s2': (2.0, 3.0, 3.0, 3.2),
-    'p_A': (0.0, 4.6, 3.6, 4.8),
-    'p_A2': (4.6, 4.6, 5.2, 4.8),
-    'p_mid': (5.2, 4.6, 5.4, 8.0),
-    'p_B': (5.4, 4.6, 8.4, 4.8),
-    'p_B2': (9.4, 4.6, 10.0, 4.8),
-    'shower_base': (0.05, 0.05, 1.25, 1.25),
-    'glass': (0.05, 0.05, 1.25, 1.25),
-    'toilet': (0.08, 1.95, 0.75, 2.45),
-    'sink': (0.08, 1.25, 0.6, 1.85),
-    'kitchen_a': (3.4, 0, 4.1, 2.2),
-    'kitchen_b': (4.1, 0, 5.8, 0.7),
-    'fridge': (3.38, 2.2, 4.1, 2.9),
-    'dining': (4.7, 1.3, 5.5, 2.1),
-    'chair': (4.9, 2.25, 5.3, 2.65),
-    'bed_a': (0.15, 5.4, 2.55, 6.8),
-    'desk': (6.15, 5.5, 7.0, 7.3),
-    'desk_chair': (5.65, 6.2, 6.05, 6.6),
-}
-
-FLIP_ITEMS = ("toilet", "bed", "chair")        # 아파트·주택은 이 가구들을 기본 이미지의 좌우 반전으로 사용
-
-
-def _space_dir(name):
-    """아파트·주택 가구 이미지가 들어 있는 폴더 (욕실 / 침실 / 주방 / 작업실 / 칸막이) — 두 집이 같은 이미지를 같이 씀"""
-    if name in ("shower_base", "glass", "toilet", "sink"):
-        return "furniture/bathroom"
-    if name.startswith("bed"):
-        return "furniture/bedroom"
-    if name.startswith("desk"):
-        return "furniture/utilityroom"
-    if name.startswith("wall"):
-        return "background/partition"
-    return "furniture/kitchen"
-
-
-
-# 인테리어 배경은 레이어(벽/바닥/창문/문 ...)별 PNG 로 나눠서 불러옴. (통짜 배경 이미지는 쓰지 않음)
-ROOM_LAYERS = {
-    "banjiha":   ["wall", "floor_room", "floor_toilet", "floor_entry", "window", "mirror", "door"],
-    "apartment": ["wall_room", "wall_corridor", "floor_room", "floor_toilet", "floor_entry", "floor_corridor",
-                  "window_room", "elevator", "door"],
-    "house":     ["wall", "floor_room", "floor_toilet", "floor_entry", "window", "mirror", "door"],
-}
-
-
-def load_room_layers(key):
-    """레이어 PNG 를 불러와 (합친 배경, {레이어이름: Surface}) 로 돌려줌 (그리는 순서: 벽 -> 바닥 -> 창문/거울/문)"""
-    layers = {}
-    for name in ROOM_LAYERS[key]:
-        path = "img/background/%s/%s_interior_%s.png" % (key, key, name)
-        layers[name] = pygame.image.load(path).convert_alpha()      # 파일이 없으면 어떤 파일인지 오류로 알려 줌
-    room = pygame.Surface(next(iter(layers.values())).get_size(), pygame.SRCALPHA)
-    for surf in layers.values():
-        room.blit(surf, (0, 0))
-    return room, layers
-
-
-HOUSES = [
-    dict(key="banjiha", name="반지하", locked=False, depth="key",           # 허름한 반지하 원룸 (옛 '오피스텔' 원룸)
-         town="img/background/banjiha/banjiha_exterior.png",
-         NX=NX, NY=NY, OX=OX, OY=OY,
-         OBST=dict(OBST, counter=(0.08, 2.50, 0.78, 4.50), fridge=(0.08, 4.50, 0.80, 5.20)),   # 주방을 화장실 칸막이 쪽으로 붙임 (현관문 자리 확보)
-         IMG_POS=dict(IMG_POS, kitchen=(337, 216), fridge=(304, 307)),
-         IMG_DIR=IMG_DIR, IMG_KEY=IMG_KEY,
-         start=(3.8, 3.4)),
-    dict(key="apartment", name="아파트", locked=False, depth="rect",
-         town="img/background/apartment/apartment_exterior.png",
-         NX=12, NY=5, OX=382, OY=229, OBST=APT_OBST,
-         IMG_POS={n: p for n, p, r, l in APT_ITEMS},
-         IMG_DIR={n: _space_dir(n) for n, p, r, l in APT_ITEMS}, flip=FLIP_ITEMS,
-         IMG_KEY={},
-         items=APT_ITEMS, start=(3.0, 3.8)),
-    dict(key="house", name="주택", locked=False, depth="rect",          # 마당이 있는 쓰리룸 단독주택
-         town="img/background/house/house_exterior.png",
-         front="img/background/house/house_exterior_front.png",
-         NX=10, NY=8, OX=502, OY=217, OBST=HOUSE_OBST,
-         IMG_POS={n: p for n, p, r, l in HOUSE_ITEMS},
-         IMG_DIR={n: _space_dir(n) for n, p, r, l in HOUSE_ITEMS}, flip=FLIP_ITEMS,
-         IMG_KEY={},
-         items=HOUSE_ITEMS, start=(8.2, 3.2)),
-]
-HOUSE = HOUSES[0]
-DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER = {}, [], []
-SAVE_FILE = "save.json"
-HOUSE_SEL_GAP, HOUSE_BTN_GAP = 10, 8                        # 집 선택 버튼: 출근하기 버튼 아래 간격 / 하위 버튼 사이 간격
-
-
-def rect_order(rects):
-    """영역(x0,y0,x1,y1) 목록의 그리는 순서(뒤 → 앞)를 돌려줌 (x·y 가 더 큰 쪽이 앞)"""
-    n, e = len(rects), 1e-6
-    before = [set() for _ in range(n)]
-    for i in range(n):
-        for j in range(n):
-            if i == j:
-                continue
-            A, B = rects[i], rects[j]                    # j 가 i 의 앞이면 i 를 먼저 그림
-            if B[0] >= A[2] - e and not A[1] >= B[3] - e:
-                before[j].add(i)
-            elif B[1] >= A[3] - e and not A[0] >= B[2] - e:
-                before[j].add(i)
-    key = lambda i: rects[i][2] + rects[i][3]
-    order, done = [], set()
-    while len(order) < n:
-        ready = [i for i in range(n) if i not in done and before[i] <= done]
-        if not ready:
-            ready = [min((i for i in range(n) if i not in done), key=key)]
-        i = min(ready, key=key)
-        order.append(i)
-        done.add(i)
-    return order
-
-
-def apply_house(cfg):
-    """선택한 집의 설정으로 전역값을 교체 (방 크기, 기준점, 가구 위치, 이동 불가 영역 ...)"""
-    global NX, NY, OX, OY, OBST, IMG_POS, IMG_DIR, IMG_KEY, HOUSE, _NODES, _ADJ
-    global DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER
-    NX, NY, OX, OY = cfg["NX"], cfg["NY"], cfg["OX"], cfg["OY"]
-    OBST, IMG_POS, IMG_DIR, IMG_KEY = cfg["OBST"], cfg["IMG_POS"], cfg["IMG_DIR"], cfg["IMG_KEY"]
-    HOUSE = cfg
-    _NODES, _ADJ = None, None                            # 길찾기 격자를 새 방에 맞게 다시 만들도록
-    DEPTH_RECT, DEPTH_ORDER, DEPTH_UNDER = {}, [], []
-    if cfg["depth"] == "rect":
-        sorted_items = [it for it in cfg["items"] if it[3] == "sorted"]
-        DEPTH_UNDER = [it[0] for it in cfg["items"] if it[3] == "under"]    # 항상 맨 밑(샤워 바닥 등)
-        DEPTH_RECT = {it[0]: it[2] for it in cfg["items"]}
-        DEPTH_ORDER = [sorted_items[i][0] for i in rect_order([it[2] for it in sorted_items])]
-
-
-def load_house_settings():
-    try:
-        with open(SAVE_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def load_saved_house(settings):
-    key = settings.get("house")
-    key = {"officetel": "banjiha", "rooftop": "banjiha"}.get(key, key) if isinstance(key, str) else None
-    if any(h["key"] == key and not h["locked"] for h in HOUSES):
-        return key
-    return "banjiha"
-
-
-def load_furniture_choices(settings, active_house):
-    saved = settings.get("furniture")
-    if not isinstance(saved, dict):
-        return {}
-
-    # Older saves kept a separate selection for each house.
-    shared = {}
-    house_order = [house["key"] for house in HOUSES if house["key"] != active_house]
-    for key in [*house_order, active_house]:
-        choices = saved.get(key)
-        if isinstance(choices, dict):
-            shared.update((name, style) for name, style in choices.items() if isinstance(style, str))
-    shared.update((name, style) for name, style in saved.items() if isinstance(style, str))
-    return shared
-
-
-def save_house(key, furniture):
-    settings = load_house_settings()
-    settings.update(house=key, furniture=furniture)
-    temporary = SAVE_FILE + ".tmp"
-    try:
-        with open(temporary, "w", encoding="utf-8") as f:
-            json.dump(settings, f, ensure_ascii=False)
-        os.replace(temporary, SAVE_FILE)
-    except OSError:
-        pass
-
-
-# ----------------------------------------------------------------------------
-# 미니게임 (출근하기 버튼 → 미니게임 선택 창)
-#   MINIGAMES : 선택 창의 칸 목록. 항목 하나 = 게임 하나(dict).
-#     card   : img/ui/mini_game_menu/ 안의 카드 이미지 이름   dir : 게임 폴더   module : 실행할 파일 이름(.py 제외)
-#   새 게임을 넣으려면 목록에 dict 를 추가하고, img/ui/mini_game_menu/<card>.png 를 만들어 두면 됨.
-#   게임 파일은 Game(screen) 클래스와 W, H 를 가져야 하고 handle(e)/update(dt)/draw() 를 제공해야 함.
-# ----------------------------------------------------------------------------
-MINIGAMES = [
-    {"card": "card_match", "dir": os.path.join("mini_games", "card_match"), "module": "card_match",
-     "caption": "Lab Card Match"},
-
-    {"card": "professor_run", "dir": os.path.join("mini_games", "professor_run"), "module": "professor_run", 
-     "caption": "교수님의 월급 루팡"},
-
-    {"card": "dudazi", "dir": os.path.join("mini_games", "dudazi"), "module": "whack_a_mole",
-     "caption": "두더지 잡기"},
-
-    {"card": "pingpong", "dir": os.path.join("mini_games", "pingpong"), "module": "pingpong",
-     "caption": "핑퐁"},
-    {"card": "professor_escape", "dir": os.path.join("mini_games", "professor_escape"), "module": "professor_escape",
-     "caption": "교수님 탈출"},
-]
-WORK_BTN_POS = (W - 190, 20)                             # 출근하기 버튼 왼쪽 위 좌표
-
-
-def play_minigame(screen, entry):
-    """같은 창 안에서 미니게임 실행. 게임 안에서 ESC(타이틀/결과 화면)를 누르면 선택 창으로 돌아옴.
-    반환: (screen, 프로그램 전체 종료 여부)"""
-    import importlib
-    room_dir = os.getcwd()
-    folder = os.path.abspath(entry["dir"])
-    if not os.path.exists(os.path.join(folder, entry["module"] + ".py")):
-        print("[미니게임] %s 폴더에서 %s.py 를 찾을 수 없습니다" % (entry["dir"], entry["module"]), file=sys.stderr)
-        return screen, False
-    if folder not in sys.path:
-        sys.path.insert(0, folder)
-    mod = importlib.import_module(entry["module"])
-    os.chdir(folder)                                     # 게임이 img/... 상대경로로 이미지를 읽도록
-    quit_all = False
-    try:
-        pygame.display.set_caption(entry.get("caption", "Mini Game"))
-        pygame.mouse.set_visible(getattr(mod, "MOUSE_VISIBLE", True))   # 게임이 MOUSE_VISIBLE = False 로 커서를 숨길 수 있음
-        gscreen = pygame.display.set_mode((mod.W, mod.H))    # 게임도 방과 같은 1100x720 이라 창 크기는 그대로
-        game = mod.Game(gscreen)
-        clock = pygame.time.Clock()
-        running = True
-        while running:
-            dt = min(clock.tick(FPS) / 1000.0, 0.05)
-            for e in pygame.event.get():
-                if e.type == pygame.QUIT:
-                    running, quit_all = False, True
-                elif game.handle(e) is False:                # 명확하게 False 를 돌려줄 때만 종료 (None 은 "계속"으로 처리)
-                    running = False
-            if getattr(game, "running", True) is False:      # 게임이 self.running = False 로 끝내는 방식도 지원
-                running = False
-            game.update(dt)
-            game.draw()
-            pygame.display.flip()
-    finally:
-        pygame.mouse.set_visible(True)                       # 방/선택 창에서는 항상 커서 표시
-        os.chdir(room_dir)
-    pygame.display.set_caption("Isometric Room")
-    return pygame.display.set_mode((W, H)), quit_all
-
-
-class MiniGameMenu:
-    """미니게임 선택 창: 카드가 옆으로 슬라이드됨 (◀ ▶ 버튼 / 방향키 / 마우스 드래그 / 휠)"""
-    CW, CH, GAP = 304, 380, 28                 # 카드(썸네일) 크기와 간격
-    X0, Y = 90, 185                            # 첫 카드 왼쪽 위 좌표(스크롤 0 일 때)
-    DRAG_PX = 8                                # 이만큼 넘게 움직이면 클릭이 아니라 드래그
-
-    def __init__(self):
-        L = lambda n: pygame.image.load("img/ui/mini_game_menu/" + n + ".png").convert_alpha()
-        self.bg = L("menu_bg")
-        self.arrow_l, self.arrow_r = L("arrow_left"), L("arrow_right")
-        self.close_img = L("close")
-        self.dot_on, self.dot_off = L("dot_on"), L("dot_off")
-        self.cards = [L(g["card"]) for g in MINIGAMES]            # 썸네일 PNG 는 CW x CH (304x380) 크기로 만들어 두면 됨
-        self.pitch = self.CW + self.GAP
-        n = len(MINIGAMES)
-        end = max(0.0, self.X0 * 2 + n * self.CW + (n - 1) * self.GAP - W)      # 맨 끝 카드까지 보이는 스크롤 양
-        self.max_scroll = (end // self.pitch) * self.pitch                      # 카드 한 칸 단위로 맞춤 (마지막 칸 어중간한 이동 제거)
-        self.scroll = self.target = 0.0
-        self.selected_card = None
-        self.down = None                       # 마우스를 누른 위치 (드래그 판정용)
-        self.moved = 0
-        self.rect_l = self.arrow_l.get_rect(topleft=(10, 330))
-        self.rect_r = self.arrow_r.get_rect(topleft=(W - 74, 330))
-        self.rect_close = self.close_img.get_rect(topleft=(W - 76, 22))
-
-    # -- 위치 계산 --
-    def card_rect(self, i):
-        return pygame.Rect(round(self.X0 + i * self.pitch - self.scroll), self.Y, self.CW, self.CH)
-
-    def snap(self):
-        self.target = min(self.max_scroll, max(0.0, round(self.scroll / self.pitch) * self.pitch))
-
-    def shift(self, n):
-        k = round(self.target / self.pitch) + n
-        self.target = min(self.max_scroll, max(0.0, k * self.pitch))
-
-    def select_card(self, step):
-        index = self.selected_card
-        if index is None:
-            index = round(self.target / self.pitch)
-        self.selected_card = min(len(self.cards) - 1, max(0, index + step))
-        self.target = min(self.max_scroll, self.selected_card * self.pitch)
-
-    def card_at(self, pos):
-        for i in range(len(MINIGAMES)):
-            if self.card_rect(i).collidepoint(pos):
-                return i
-        return None
-
-    # -- 입력: 반환값 None / "close" / "quit" / ("play", 게임 dict) --
-    def handle(self, e):
-        if e.type == pygame.QUIT:
-            return "quit"
-        if e.type == pygame.KEYDOWN:
-            if e.key == pygame.K_ESCAPE:
-                return "close"
-            if e.key == pygame.K_LEFT:
-                self.select_card(-1)
-            elif e.key == pygame.K_RIGHT:
-                self.select_card(1)
-            elif e.key in (pygame.K_RETURN, pygame.K_SPACE):
-                self.select_card(0)
-                return ("play", MINIGAMES[self.selected_card])
-        elif e.type == pygame.MOUSEWHEEL:
-            self.selected_card = None
-            self.shift(-e.y)
-        elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-            self.selected_card = None
-            self.down, self.moved = e.pos, 0
-        elif e.type == pygame.MOUSEMOTION and self.down is not None and e.buttons[0]:
-            self.moved += abs(e.rel[0])
-            if self.moved > self.DRAG_PX:                       # 드래그: 카드가 손가락/마우스를 따라 움직임
-                self.scroll = min(self.max_scroll + 80, max(-80.0, self.scroll - e.rel[0]))
-                self.target = self.scroll
-        elif e.type == pygame.MOUSEBUTTONUP and e.button == 1 and self.down is not None:
-            self.down = None
-            if self.moved > self.DRAG_PX:
-                self.snap()                                      # 놓으면 가장 가까운 칸에 맞춤
-            elif self.rect_close.collidepoint(e.pos):
-                return "close"
-            elif self.rect_l.collidepoint(e.pos) and self.target > 0:
-                self.shift(-1)
-            elif self.rect_r.collidepoint(e.pos) and self.target < self.max_scroll:
-                self.shift(1)
-            else:
-                i = self.card_at(e.pos)
-                if i is not None:
-                    return ("play", MINIGAMES[i])
-        return None
-
-    def update(self, dt):
-        if self.down is None or self.moved <= self.DRAG_PX:
-            self.scroll += (self.target - self.scroll) * min(1.0, dt * 12)
-
-    def draw(self, screen):
-        screen.blit(self.bg, (0, 0))
-        mouse = pygame.mouse.get_pos()
-        for i, img in enumerate(self.cards):
-            r = self.card_rect(i)
-            if r.right < 0 or r.left > W:
-                continue
-            if i == self.selected_card:
-                pygame.draw.rect(screen, (255, 245, 200), r.inflate(8, 8), 2, border_radius=6)
-            elif r.collidepoint(mouse) and (self.down is None or self.moved <= self.DRAG_PX):
-                img = pygame.transform.smoothscale(img, (round(self.CW * 1.05), round(self.CH * 1.05)))
-                r = img.get_rect(center=r.center)
-            screen.blit(img, r)
-        if self.target > 0:
-            screen.blit(self.arrow_l, self.rect_l)
-        if self.target < self.max_scroll:
-            screen.blit(self.arrow_r, self.rect_r)
-        screen.blit(self.close_img, self.rect_close)
-        pages = int(math.ceil(self.max_scroll / self.pitch)) + 1
-        cur = min(pages - 1, max(0, round(self.scroll / self.pitch)))
-        x0 = W // 2 - pages * 11
-        for i in range(pages):
-            screen.blit(self.dot_on if i == cur else self.dot_off, (x0 + i * 22, 600))
-
-
-CHARA_SIZE = (18, 34)          # chara_*.png 한 장의 크기
-FACINGS = ("down", "left", "right", "up")   # chara_방향_단계.png (단계 0/1/2)
-
-
-# === 가구 동작 모션 목록 시작 ===
-# 모션 이미지: img/character/motion/<모션이름>_<프레임번호>.png
-#   MOTIONS : 모션 이름 -> (프레임 수, 프레임 하나 시간(초), 기준점 x, 기준점 y)   기준점 = 그림 안에서 발(또는 엉덩이)이 놓일 점 (캐릭터 도트 기준)
-#   MOTION_RES : 도트를 몇 배로 키워 그린 이미지인지 (기본 1).  잠자기는 도트 한 칸을 8칸으로 키운 그림을 비스듬히 돌려서 만듦
-MOTION_DIR = "img/character/"
-MOTION_RES = {"sleep": 8}
-MOTIONS = {
-    "shower":    (4, 0.30, 9, 35),
-    "sit_left":  (2, 0.90, 9, 28),
-    "sit_right": (2, 0.90, 9, 28),
-    "sleep":     (4, 0.70, 20, 20),
-    "toilet":    (2, 0.90, 9, 28),
-    "wash":      (4, 0.25, 8, 33),
-    "fridge":    (3, 0.45, 13, 33),
-}
-
-
-def _spec(spot, motion, z=0, key=None, koff=0.05, prect=None, mirror=False, shadow=True, over=(), back=None):
-    """집마다 가구 동작 자리.  spot 모션 하는 자리(x,y) · z 띄울 높이(px) · key/koff 반지하식 그리기 순서(가구 key + koff)
-    prect 아파트·주택식 그리기에서 쓸 캐릭터 영역 · mirror 좌우 반전 · over 캐릭터보다 위에 그릴 가구
-    back=(의자 이름, 등받이 쪽, 높이 비율) 등받이만 캐릭터 위에 다시 그림"""
-    return dict(spot=spot, motion=motion, z=z, key=key, koff=koff, prect=prect, mirror=mirror, shadow=shadow, over=over, back=back)
-
-
-ACT_SPECS = {                       # 집 -> 동작 이름(sit/desk_sit/sleep/shower/toilet/wash/open) -> 자리
-    "banjiha": {
-        "shower": _spec((0.65, 0.65), "shower", key="glass", koff=-0.01, shadow=False),
-        "toilet": _spec((1.80, 0.42), "toilet", z=12, shadow=False),
-        "wash": _spec((0.95, 1.85), "wash"),
-        "open": _spec((1.10, 4.85), "fridge", key="fridge"),
-        "sit": _spec((2.45, 3.90), "sit_left", z=18, key="chair", shadow=False, back=("chair", "right", 0.62)),
-        "sleep": _spec((3.70, 0.95), "sleep", z=12, key="bed", mirror=True, shadow=False),
-    },
-    "apartment": {
-        "shower": _spec((5.15, 0.65), "shower", shadow=False, prect=(5.45, 1.0, 5.85, 1.4), over=("glass",)),
-        "toilet": _spec((4.92, 2.20), "toilet", z=12, mirror=True, shadow=False, prect=(4.9, 2.35, 5.2, 2.65)),
-        "wash": _spec((5.45, 1.55), "wash", prect=(5.3, 1.4, 5.6, 1.7)),
-        "open": _spec((9.20, 2.55), "fridge", prect=(9.05, 2.4, 9.35, 2.7)),
-        "sit": _spec((10.02, 2.65), "sit_right", z=22, shadow=False, prect=(9.87, 2.6, 10.17, 2.9), back=("chair", "left", 0.62)),
-        "sleep": _spec((0.90, 0.95), "sleep", z=12, shadow=False, prect=(2.3, 1.9, 2.6, 2.2)),
-    },
-    "house": {
-        "shower": _spec((0.65, 0.65), "shower", shadow=False, prect=(1.0, 1.0, 1.4, 1.4), over=("glass",)),
-        "toilet": _spec((0.42, 2.20), "toilet", z=12, mirror=True, shadow=False, prect=(0.4, 2.35, 0.7, 2.65)),
-        "wash": _spec((0.95, 1.55), "wash", prect=(0.8, 1.4, 1.1, 1.7)),
-        "open": _spec((4.50, 2.55), "fridge", prect=(4.35, 2.4, 4.65, 2.7)),
-        "sit": _spec((5.22, 2.45), "sit_right", z=22, shadow=False, prect=(5.07, 2.4, 5.37, 2.7), back=("chair", "left", 0.62)),
-        "desk_sit": _spec((5.97, 6.40), "sit_right", z=14, shadow=False, prect=(5.87, 6.3, 6.17, 6.6)),
-        "sleep": _spec((0.90, 5.65), "sleep", z=12, shadow=False, prect=(2.3, 6.5, 2.6, 6.8)),
-    },
-}
-# === 가구 동작 모션 목록 끝 ===
-
-# === 가구 상점 화면과 선택 처리 시작 ===
-class FurnitureShop:
-    CATEGORIES = {
-        "주방": ("kitchen", (("의자", "chair"), ("싱크대", "kitchen"), ("식탁", "dining"), ("냉장고", "fridge"))),
-        "침실": ("bedroom", (("침대", "bed"),)),
-        "화장실": ("bathroom", (("변기", "toilet"), ("세면대", "sink"), ("샤워실", "shower_base"), ("거울", "mirror"))),
-    }
-    STYLES = (
-        ("", "기본"), ("AntiqurRococo", "로코코"), ("Black", "블랙"), ("Cottage", "코티지"),
-        ("MidCentury", "미드센추리"), ("Retro", "레트로"), ("Sage", "세이지"), ("WalnutWood", "월넛"),
+    skip = SMALL.render(
+        "SPACE : 오프닝 건너뛰기",
+        True,
+        (220, 220, 220)
     )
 
-    def __init__(self):
-        path = os.path.join("img", "ui", "furniture_shop", "panel.png")
-        self.panel = pygame.image.load(path).convert_alpha()
-        self.rect = self.panel.get_rect(center=(W // 2, H // 2))
-        self.shade = pygame.Surface((W, H), pygame.SRCALPHA)
-        self.shade.fill((12, 20, 43, 125))
-        font = pygame.font.SysFont("malgungothic", 27, bold=True)
-        self.title = font.render("가구 상점", True, (255, 255, 255))
-        font = pygame.font.SysFont("malgungothic", 18, bold=True)
-        self.close_label = font.render("닫기", True, (255, 255, 255))
-        self.close_rect = pygame.Rect(self.rect.right - 94, self.rect.top + 20, 72, 34)
-        self.item_font = pygame.font.SysFont("malgungothic", 15)
-        self.labels = {
-            category: font.render(category, True, (255, 255, 255))
-            for category in self.CATEGORIES
-        }
-        self.labels.update({
-            label: self.item_font.render(label, True, (255, 255, 255))
-            for _, items in self.CATEGORIES.values() for label, _ in items
-        })
-        self.category_tabs = self._tabs(self.CATEGORIES, 64, 104, 32)
-        self.previews = {}
-        self.select_category(next(iter(self.CATEGORIES)))
-
-    def _tabs(self, names, top, width, height):
-        gap = 8
-        return {
-            name: pygame.Rect(self.rect.left + 26 + i * (width + gap), self.rect.top + top, width, height)
-            for i, name in enumerate(names)
-        }
-
-    def select_category(self, category):
-        self.category = category
-        _, items = self.CATEGORIES[category]
-        self.item_tabs = self._tabs((label for label, _ in items), 104, 82, 28) if len(items) > 1 else {}
-        self.select_item(items[0][0])
-
-    def select_item(self, item):
-        self.item = item
-        if item in self.previews:
-            return
-        folder, items = self.CATEGORIES[self.category]
-        filename = dict(items)[item] + ".png"
-        pictures = []
-        for directory, name in self.STYLES:
-            path = os.path.join("img", "furniture", folder, directory, filename)
-            try:
-                image = pygame.image.load(path).convert_alpha()
-            except (OSError, pygame.error):
-                continue
-            scale = min(150 / image.get_width(), 98 / image.get_height())
-            size = tuple(max(1, round(length * scale)) for length in image.get_size())
-            image = pygame.transform.scale(image, size)
-            pictures.append((directory, image, self.item_font.render(name, True, (255, 255, 255))))
-        self.previews[item] = pictures
-
-    def handle(self, event, room):
-        if event.type == pygame.KEYDOWN:
-            return event.key == pygame.K_ESCAPE
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            if self.close_rect.collidepoint(event.pos):
-                return True
-            for category, tab in self.category_tabs.items():
-                if tab.collidepoint(event.pos):
-                    self.select_category(category)
-                    return False
-            for item, tab in self.item_tabs.items():
-                if tab.collidepoint(event.pos):
-                    self.select_item(item)
-                    return False
-            folder, items = self.CATEGORIES[self.category]
-            name = dict(items)[self.item]
-            for index, (style, _, _) in enumerate(self.previews[self.item]):
-                if self.card_rect(index).collidepoint(event.pos):
-                    room.change_furniture(folder, name, style)
-                    return False
-        return False
-
-    def card_rect(self, index):
-        card_top = self.rect.top + (146 if self.item_tabs else 110)
-        gap = 10
-        width = (self.rect.width - 52 - gap * 3) // 4
-        height = (self.rect.bottom - 20 - card_top - gap) // 2
-        row, column = divmod(index, 4)
-        return pygame.Rect(self.rect.left + 26 + column * (width + gap),
-                           card_top + row * (height + gap), width, height)
-
-    def draw(self, screen, furniture):
-        screen.blit(self.shade, (0, 0))
-        screen.blit(self.panel, self.rect)
-        screen.blit(self.title, (self.rect.left + 26, self.rect.top + 19))
-        hover = self.close_rect.collidepoint(pygame.mouse.get_pos())
-        pygame.draw.rect(screen, (84, 113, 193) if hover else (39, 62, 125), self.close_rect, border_radius=7)
-        pygame.draw.rect(screen, (255, 232, 139), self.close_rect, 1, border_radius=7)
-        screen.blit(self.close_label, self.close_label.get_rect(center=self.close_rect.center))
-
-        mouse = pygame.mouse.get_pos()
-        for tabs, selected in ((self.category_tabs, self.category), (self.item_tabs, self.item)):
-            for name, tab in tabs.items():
-                active = name == selected
-                if tabs is self.category_tabs:
-                    fill = (31, 49, 101) if active else (72, 101, 179)
-                    if not active and tab.collidepoint(mouse):
-                        fill = (84, 113, 193)
-                    pygame.draw.rect(screen, fill, tab, border_radius=6)
-                    if active:
-                        pygame.draw.line(screen, (255, 232, 139),
-                                         (tab.left + 8, tab.bottom - 2), (tab.right - 9, tab.bottom - 2), 2)
-                elif active or tab.collidepoint(mouse):
-                    fill = (39, 62, 125) if active else (84, 113, 193)
-                    pygame.draw.rect(screen, fill, tab, border_radius=6)
-                    if active:
-                        pygame.draw.rect(screen, (255, 232, 139), tab, 1, border_radius=6)
-                screen.blit(self.labels[name], self.labels[name].get_rect(center=tab.center))
-
-        _, items = self.CATEGORIES[self.category]
-        equipped = furniture.get(dict(items)[self.item], "")
-        for i, (style, image, label) in enumerate(self.previews[self.item]):
-            card = self.card_rect(i)
-            fill = (44, 66, 130) if card.collidepoint(mouse) else (31, 49, 101)
-            stroke = (255, 232, 139) if style == equipped else (95, 125, 200)
-            pygame.draw.rect(screen, fill, card, border_radius=9)
-            pygame.draw.rect(screen, stroke, card, 1, border_radius=9)
-            image_rect = image.get_rect(center=(card.centerx, card.centery - 9))
-            screen.blit(image, image_rect)
-            screen.blit(label, label.get_rect(midbottom=(card.centerx, card.bottom - 6)))
+    screen.blit(skip, (W - skip.get_width() - 30, H - 43))
 
 
-# === 가구 상점 화면과 선택 처리 끝 ===
+# ==========================================
+# 자동차 엔딩
+# ==========================================
 
-class Room:
-    def __init__(self):
-        self._cache = {}                                                        # 집별 이미지 (한 번 읽은 뒤 재사용)
-        self.house_btn = {}                                                     # 집 선택 버튼 이미지
-        for h in HOUSES:
-            self.house_btn[h["key"]] = {s: pygame.image.load("img/ui/button/" + h["key"] + s + ".png").convert_alpha()
-                                        for s in ("", "_hover", "_on", "_lock")}
-        self.img_sel = {s: pygame.image.load("img/ui/button/select" + s + ".png").convert_alpha() for s in ("", "_hover")}
-        self.house_open = False                                                 # 집 선택 목록이 펼쳐져 있는지
-        bw, bh = self.house_btn["banjiha"][""].get_size()
-        sw, sh = self.img_sel[""].get_size()
-        self.sel_rect = pygame.Rect(WORK_BTN_POS[0], WORK_BTN_POS[1] + 52 + HOUSE_SEL_GAP, sw, sh)   # 출근하기 버튼 바로 아래
-        self.furniture_btn = pygame.image.load("img/ui/button/furniture.png").convert_alpha()
-        self.furniture_btn_hover = pygame.image.load("img/ui/button/furniture_hover.png").convert_alpha()
-        self.furniture_rect = self.furniture_btn.get_rect(
-            topleft=(self.sel_rect.left, self.sel_rect.bottom + HOUSE_SEL_GAP)
+def draw_departure_car(x, y, scale):
+    w = max(2, int(190 * scale))
+    h = max(2, int(115 * scale))
+
+    pygame.draw.rect(
+        screen,
+        (190, 55, 100),
+        (int(x - w / 2), int(y - h / 2), w, h),
+        border_radius=max(2, int(25 * scale))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (45, 48, 68),
+        (
+            int(x - w * .32),
+            int(y - h * .40),
+            max(1, int(w * .64)),
+            max(1, int(h * .38))
+        ),
+        border_radius=max(2, int(12 * scale))
+    )
+
+    pygame.draw.circle(
+        screen,
+        (35, 30, 38),
+        (int(x), int(y - h * .20)),
+        max(1, int(15 * scale))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (35, 30, 38),
+        (
+            int(x - 17 * scale),
+            int(y - h * .20),
+            max(1, int(34 * scale)),
+            max(1, int(30 * scale))
+        ),
+        border_radius=max(1, int(8 * scale))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (255, 45, 65),
+        (
+            int(x - w * .46),
+            int(y - h * .05),
+            max(2, int(18 * scale)),
+            max(2, int(25 * scale))
+        ),
+        border_radius=max(1, int(4 * scale))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (255, 45, 65),
+        (
+            int(x + w * .36),
+            int(y - h * .05),
+            max(2, int(18 * scale)),
+            max(2, int(25 * scale))
+        ),
+        border_radius=max(1, int(4 * scale))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (245, 235, 210),
+        (
+            int(x - w * .16),
+            int(y + h * .25),
+            max(2, int(w * .32)),
+            max(2, int(12 * scale))
         )
-        self.furniture_shop = FurnitureShop()
-        self.furniture_shop_open = False
-        self.house_rects = {h["key"]: pygame.Rect(self.sel_rect.left - HOUSE_BTN_GAP - bw,           # 집 선택 버튼 왼쪽에 세로 목록
-                                                  self.sel_rect.top + i * (bh + HOUSE_BTN_GAP), bw, bh)
-                            for i, h in enumerate(HOUSES)}
-        self.person = Person()
-        self.img_chara = {}                                                     # 캐릭터 이미지 로딩 (방향, 걷기 단계)
-        for facing in FACINGS:
-            for step in range(3):
-                spr = pygame.image.load("img/character/chara_" + facing + "_" + str(step) + ".png").convert_alpha()
-                self.img_chara[(facing, step)] = pygame.transform.scale(
-                    spr, (round(CHARA_SIZE[0] * SPR_SCALE), round(CHARA_SIZE[1] * SPR_SCALE)))
-        self.img_motion = {}                                                    # 가구 동작 모션 이미지 (이름, 프레임, 좌우반전 여부)
-        for name, (n, sec, ax, ay) in MOTIONS.items():
-            for i in range(n):
-                spr = pygame.image.load(MOTION_DIR + name + "_" + str(i) + ".png").convert_alpha()
-                k = SPR_SCALE / MOTION_RES.get(name, 1)
-                spr = pygame.transform.scale(spr, (round(spr.get_width() * k), round(spr.get_height() * k)))
-                self.img_motion[(name, i, False)] = spr
-                self.img_motion[(name, i, True)] = pygame.transform.flip(spr, True, False)
-        self.img_shadow = pygame.image.load("img/character/shadow.png").convert_alpha()
-        self.btn_img = pygame.image.load("img/ui/button/work.png").convert_alpha()             # 출근하기 버튼
-        self.btn_hover = pygame.image.load("img/ui/button/work_hover.png").convert_alpha()
-        self.btn_rect = pygame.Rect(WORK_BTN_POS, self.btn_img.get_size())
-        self.menu = None                                                        # 미니게임 선택 창 (열려 있을 때만)
-        self.show_person = SHOW_PERSON
-        self.debug = False
-        settings = load_house_settings()
-        house = load_saved_house(settings)
-        self.furniture_choices = load_furniture_choices(settings, house)
-        self.set_house(house, save=False)
+    )
 
-    def set_house(self, key, save=True):
-        """집 바꾸기: 방 크기/가구/배경을 새로 적용하고 캐릭터를 방 안 시작 위치로 옮김"""
-        cfg = next(h for h in HOUSES if h["key"] == key)
-        if cfg["locked"]:
-            return
-        apply_house(cfg)
-        if key not in self._cache:
-            town = pygame.image.load(cfg["town"]).convert()                    # 집마다 다른 배경화면
-            room, room_layers = load_room_layers(key)
-            imgs = {n: pygame.image.load("img/" + IMG_DIR[n] + "/" + n + ".png").convert_alpha() for n in IMG_POS}
-            for n in cfg.get("flip", ()):                                       # 좌우 반전해서 쓰는 가구
-                if n in imgs:
-                    imgs[n] = pygame.transform.flip(imgs[n], True, False)
-            front = pygame.image.load(cfg["front"]).convert_alpha() if cfg.get("front") else None   # 방 위에 덮어 그리는 앞 레이어(마당 울타리 등)
-            self._cache[key] = (town, room, imgs, front)
-            self.bg_layers_cache = getattr(self, "bg_layers_cache", {})
-            self.bg_layers_cache[key] = room_layers
-        self.img_town, self.img_bg, self.base_images, self.img_front = self._cache[key]
-        self.bg_layers = self.bg_layers_cache[key]          # 레이어별 배경 (wall, floor_room, window ...)
-        self.img = self.base_images.copy()
-        self.mirror = None
-        for folder, items in FurnitureShop.CATEGORIES.values():
-            for _, name in items:
-                style = self.furniture_choices.get(name)
-                if style is not None:
-                    self._apply_furniture(folder, name, style)
-        self.interactions = InteractionController(self)
-        p = self.person
-        p.pos, p.path = list(cfg["start"]), []
-        p.idle(1.0)
-        if save:
-            save_house(key, self.furniture_choices)
+    pygame.draw.ellipse(
+        screen,
+        (25, 25, 30),
+        (
+            int(x - w * .42),
+            int(y + h * .35),
+            max(2, int(35 * scale)),
+            max(2, int(25 * scale))
+        )
+    )
 
-    # === 가구 디자인 적용과 저장 시작 ===
-    def _apply_furniture(self, folder, name, style):
-        if style not in {directory for directory, _ in FurnitureShop.STYLES}:
-            return False
-        slot = "kitchen_b" if name == "kitchen" and "kitchen_b" in self.base_images else name
-        if name != "mirror" and slot not in self.base_images:
-            return False
+    pygame.draw.ellipse(
+        screen,
+        (25, 25, 30),
+        (
+            int(x + w * .25),
+            int(y + h * .35),
+            max(2, int(35 * scale)),
+            max(2, int(25 * scale))
+        )
+    )
 
-        replacements = {}
-        assets = [(name, slot)]
-        if name == "shower_base" and "glass" in self.base_images:
-            assets.append(("glass", "glass"))
-        try:
-            for filename, target in assets:
-                if not style and target in self.base_images:
-                    replacements[target] = self.base_images[target]
-                    continue
-                path = os.path.join("img", "furniture", folder, style, filename + ".png")
-                image = pygame.image.load(path).convert_alpha()
-                if target in HOUSE.get("flip", ()) or target == "kitchen_b":
-                    image = pygame.transform.flip(image, True, False)
-                if target in self.base_images:
-                    size = self.base_images[target].get_size()
-                    if image.get_size() != size:
-                        image = pygame.transform.scale(image, size)
-                replacements[target] = image
-        except (OSError, pygame.error):
-            return False
 
-        if name == "mirror":
-            self.mirror = replacements["mirror"]
+def draw_ending(elapsed):
+    draw_gate_background()
+
+    CAR_START = 1.4      # 사람 -> 자동차로 바뀌기 시작
+    SWAP_TIME = 0.6      # 바뀌는 데 걸리는 시간
+    DRIVE_START = 1.8    # 출발
+    DRIVE_TIME = 4.2     # 달려서 멀어지는 시간
+
+    # 사람이 서서히 사라짐
+    if elapsed < CAR_START + SWAP_TIME:
+        person_alpha = 1 - smoothstep((elapsed - CAR_START) / SWAP_TIME)
+
+        if person_alpha >= 0.99:
+            draw_pixel_person(550, 615, 2.0)
         else:
-            self.img.update(replacements)
-        return True
+            draw_with_alpha(
+                lambda: draw_pixel_person(550, 615, 2.0),
+                person_alpha
+            )
 
-    def change_furniture(self, folder, name, style):
-        previous_images = self.img.copy()
-        if not self._apply_furniture(folder, name, style):
-            return False
-        key = HOUSE["key"]
-        self.furniture_choices[name] = style
-        for target, image in self.img.items():
-            if image is not previous_images[target]:
-                self.interactions.image_masks[target] = pygame.mask.from_surface(image)
-        save_house(key, self.furniture_choices)
-        return True
+    # 자동차가 서서히 나타나며 출발
+    if elapsed >= CAR_START:
+        car_alpha = smoothstep((elapsed - CAR_START) / SWAP_TIME)
 
-    # === 가구 디자인 적용과 저장 끝 ===
+        drive = clamp01((elapsed - DRIVE_START) / DRIVE_TIME)
+        e = smoothstep(drive)
 
-    def house_button_at(self, pos):
-        if not self.house_open:
-            return None
-        for key, r in self.house_rects.items():
-            if r.collidepoint(pos):
-                return key
-        return None
+        car_y = 600 - e * 240
+        car_scale = 1.0 - e * 0.72
 
-    def draw_house_buttons(self, screen):
-        mouse = pygame.mouse.get_pos()
-        hot = self.house_open or self.sel_rect.collidepoint(mouse)
-        screen.blit(self.img_sel["_hover" if hot else ""], self.sel_rect)         # 집 선택 버튼
-        if not self.house_open:
-            return
-        for h in HOUSES:                                                           # 펼쳐진 하위 버튼 (반지하/아파트/주택)
-            k, r = h["key"], self.house_rects[h["key"]]
-            if h["locked"]:
-                state = "_lock"
-            elif k == HOUSE["key"]:
-                state = "_on"
+        # 먼지: 자동차가 지나온 자리에 남았다가 작아짐
+        if 0 < drive < 0.95:
+            for i in range(6):
+                pe = max(0.0, e - 0.035 * (i + 1))
+                ps = 1.0 - pe * 0.72
+
+                dust_x = 550 + (i - 2.5) * 14 * ps
+                dust_y = 600 - pe * 240 + 45 * ps
+                radius = max(2, int((1 - e) * (7 + i)))
+                shade = 190 - i * 6
+
+                pygame.draw.circle(
+                    screen,
+                    (shade, shade - 8, shade),
+                    (int(dust_x), int(dust_y)),
+                    radius
+                )
+
+        if car_alpha >= 0.99:
+            draw_departure_car(550, car_y, car_scale)
+        else:
+            draw_with_alpha(
+                lambda: draw_departure_car(550, car_y, car_scale),
+                car_alpha
+            )
+
+    # 자막
+    timed_text(elapsed, 0.2, 1.5, "드디어 탈출 성공이다!", 550, 115, size=40)
+    timed_text(elapsed, 1.9, 3.5, "아리가또고자이마스!!", 550, 115, size=42)
+    timed_text(elapsed, 3.7, 5.2, "최웅 교수님의 퇴근...", 550, 115, size=38)
+    timed_text(elapsed, 5.4, 99, "THE END", 550, 115,
+               size=55, fade_out=False)
+
+    # 마지막 페이드 아웃
+    if elapsed > ENDING_DURATION - 0.8:
+        alpha = int(
+            255 * smoothstep(
+                (elapsed - (ENDING_DURATION - 0.8)) / 0.8
+            )
+        )
+
+        fade = pygame.Surface((W, H))
+        fade.fill((0, 0, 0))
+        fade.set_alpha(max(0, min(255, alpha)))
+        screen.blit(fade, (0, 0))
+
+
+# ==========================================
+# 게임 배경
+# ==========================================
+
+def road_width(p):
+    return 85 + 340 * p
+
+
+def road_edges(y):
+    p = max(
+        0,
+        min(1, (y - HORIZON) / (ROAD_BOTTOM - HORIZON))
+    )
+
+    w = road_width(p)
+
+    return ROAD_CENTER - w, ROAD_CENTER + w
+
+
+def lane_x(lane, depth):
+    return ROAD_CENTER + (lane - 1) * 205 * depth
+
+
+def draw_tree(x, y, size):
+    s = max(4, int(size))
+
+    # 줄기
+    pygame.draw.rect(
+        screen,
+        (135, 91, 91),
+        (
+            int(x - s * .12),
+            int(y - s * .2),
+            max(3, int(s * .24)),
+            max(3, int(s * .85))
+        )
+    )
+
+    # 잎 (아래층 / 위층)
+    pygame.draw.rect(
+        screen,
+        (255, 157, 194),
+        (
+            int(x - s * .5),
+            int(y - s * 1.1),
+            s,
+            max(3, int(s * .65))
+        ),
+        border_radius=max(1, int(s * .12))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (255, 197, 218),
+        (
+            int(x - s * .32),
+            int(y - s * 1.35),
+            max(3, int(s * .65)),
+            max(3, int(s * .4))
+        ),
+        border_radius=max(1, int(s * .1))
+    )
+
+
+def draw_bench(x, y, size):
+    s = max(5, int(size))
+
+    pygame.draw.rect(
+        screen,
+        (126, 87, 105),
+        (
+            int(x - s * .42),
+            int(y - s * .48),
+            int(s * .84),
+            max(3, int(s * .18))
+        )
+    )
+
+    pygame.draw.rect(
+        screen,
+        (185, 111, 146),
+        (
+            int(x - s * .48),
+            int(y - s * .25),
+            int(s * .96),
+            max(3, int(s * .2))
+        )
+    )
+
+    pygame.draw.rect(
+        screen,
+        (126, 87, 105),
+        (
+            int(x - s * .32),
+            int(y),
+            max(2, int(s * .1)),
+            max(3, int(s * .35))
+        )
+    )
+
+    pygame.draw.rect(
+        screen,
+        (126, 87, 105),
+        (
+            int(x + s * .22),
+            int(y),
+            max(2, int(s * .1)),
+            max(3, int(s * .35))
+        )
+    )
+
+
+def draw_lamp(x, y, size):
+    s = max(6, int(size))
+
+    pole_w = max(3, int(s * .12))
+    pole_h = int(s * 1.9)
+
+    # 받침
+    pygame.draw.rect(
+        screen,
+        (105, 91, 111),
+        (
+            int(x - s * .14),
+            int(y - s * .1),
+            max(5, int(s * .28)),
+            max(3, int(s * .12))
+        )
+    )
+
+    # 기둥
+    pygame.draw.rect(
+        screen,
+        (105, 91, 111),
+        (int(x - pole_w / 2), int(y - pole_h), pole_w, pole_h)
+    )
+
+    # 불빛 번짐
+    glow_r = max(6, int(s * .6))
+    glow = pygame.Surface((glow_r * 2, glow_r * 2), pygame.SRCALPHA)
+    pygame.draw.circle(glow, (255, 226, 153, 70), (glow_r, glow_r), glow_r)
+    screen.blit(
+        glow,
+        (int(x - glow_r), int(y - pole_h - s * .02 - glow_r))
+    )
+
+    # 램프
+    pygame.draw.rect(
+        screen,
+        (255, 226, 153),
+        (
+            int(x - s * .28),
+            int(y - pole_h - s * .14),
+            max(6, int(s * .56)),
+            max(4, int(s * .26))
+        ),
+        border_radius=max(1, int(s * .06))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (105, 91, 111),
+        (
+            int(x - s * .34),
+            int(y - pole_h - s * .2),
+            max(7, int(s * .68)),
+            max(2, int(s * .08))
+        )
+    )
+
+
+def draw_buildings():
+    pygame.draw.rect(screen, (238, 181, 207), (80, 85, 235, 100))
+    pygame.draw.rect(screen, (255, 216, 231), (785, 65, 235, 120))
+
+    pygame.draw.polygon(
+        screen,
+        (205, 123, 159),
+        [(65, 85), (197, 40), (330, 85)]
+    )
+
+    pygame.draw.polygon(
+        screen,
+        (205, 123, 159),
+        [(770, 65), (900, 20), (1035, 65)]
+    )
+
+    for bx in range(105, 300, 40):
+        pygame.draw.rect(screen, (255, 244, 249), (bx, 110, 22, 35))
+
+    for bx in range(815, 1000, 40):
+        pygame.draw.rect(screen, (255, 244, 249), (bx, 95, 22, 35))
+
+    pygame.draw.rect(screen, (255, 246, 250), (410, 120, 280, 45))
+    pygame.draw.rect(screen, (220, 123, 163), (410, 120, 280, 45), 2)
+
+    text(
+        "KANGNAM UNIVERSITY",
+        korean_font(16),
+        (180, 91, 126),
+        550, 143, True
+    )
+
+
+ROAD_DEPTH_PX = ROAD_BOTTOM - HORIZON
+
+# 길가 장식(나무/벤치/가로등) 설정
+DECOR_COUNT = 6
+DECOR_CYCLE = 600
+
+
+def draw_background(dt):
+    global road_scroll, decor_scroll
+
+    screen.fill((255, 235, 244))
+
+    pygame.draw.rect(
+        screen,
+        (255, 225, 239),
+        (0, 0, W, HORIZON)
+    )
+
+    for x, y in [(100, 65), (350, 50), (650, 40), (900, 100)]:
+        pygame.draw.rect(screen, WHITE, (x, y, 70, 16))
+        pygame.draw.rect(screen, WHITE, (x + 15, y - 11, 40, 18))
+
+    draw_buildings()
+
+    pygame.draw.rect(
+        screen,
+        (207, 232, 190),
+        (0, HORIZON, W, H - HORIZON)
+    )
+
+    for i in range(25):
+        x = (i * 83 + 30) % W
+        y = 210 + (i * 47) % 500
+
+        pygame.draw.rect(screen, (190, 218, 176), (x, y, 5, 5))
+
+    lt = ROAD_CENTER - road_width(0)
+    rt = ROAD_CENTER + road_width(0)
+    lb = ROAD_CENTER - road_width(1)
+    rb = ROAD_CENTER + road_width(1)
+
+    pygame.draw.polygon(
+        screen,
+        (145, 125, 142),
+        [(lt, HORIZON), (rt, HORIZON), (rb, H), (lb, H)]
+    )
+
+    pygame.draw.polygon(
+        screen,
+        (255, 183, 211),
+        [(lt - 5, HORIZON), (lt, HORIZON), (lb, H), (lb - 15, H)]
+    )
+
+    pygame.draw.polygon(
+        screen,
+        (255, 183, 211),
+        [(rt, HORIZON), (rt + 5, HORIZON), (rb + 15, H), (rb, H)]
+    )
+
+    # 장애물이 다가오는 속도와 같은 속도로 도로/장식을 스크롤
+    scroll_step = game_speed * ROAD_DEPTH_PX * dt
+    road_scroll += scroll_step
+    decor_scroll += scroll_step
+
+    for i in range(10):
+        y = HORIZON + ((i * 75 + road_scroll) % 545)
+
+        p = max(
+            0,
+            min(1, (y - HORIZON) / (ROAD_BOTTOM - HORIZON))
+        )
+
+        pygame.draw.rect(
+            screen,
+            (255, 235, 243),
+            (
+                ROAD_CENTER - 5 - int(p * 4),
+                int(y),
+                10 + int(p * 10),
+                max(3, int(5 + p * 18))
+            )
+        )
+
+    # 길가 장식: 멀리 있는 것부터 가까운 것 순서로 그립니다.
+    spacing = DECOR_CYCLE / DECOR_COUNT
+    items = []
+
+    for i in range(DECOR_COUNT):
+        y = HORIZON + ((i * spacing + decor_scroll) % DECOR_CYCLE)
+        items.append((y, i))
+
+    items.sort()
+
+    for y, i in items:
+        p = max(
+            0,
+            min(1, (y - HORIZON) / (ROAD_BOTTOM - HORIZON))
+        )
+
+        # 예전보다 훨씬 크게 (가까울수록 최대 약 80px)
+        size = 14 + p * 66
+
+        le, re = road_edges(y)
+        kind = i % 3
+
+        for side, edge in ((-1, le), (1, re)):
+            if kind == 0:
+                draw_tree(edge + side * size * 1.15, y, size)
+
+            elif kind == 1:
+                draw_bench(edge + side * size * 1.05, y, size)
+
             else:
-                state = "_hover" if r.collidepoint(mouse) else ""
-            screen.blit(self.house_btn[k][state], r)
+                draw_lamp(edge + side * size * 0.7, y, size * 0.9)
+
+
+# ==========================================
+# 장애물
+# ==========================================
+
+OB_SIZES = {
+    "book": (48, 38),
+    "desk": (62, 48),
+    "cone": (38, 48)
+}
+
+OB_COLORS = {
+    "book": (95, 116, 174),
+    "desk": (145, 105, 135),
+    "cone": (242, 139, 112)
+}
+
+
+def obstacle_geometry(ob):
+    """장애물의 화면상 중심(x, y)과 크기(w, h). 그리기/충돌 판정이 똑같이 사용합니다."""
+    depth = ob["depth"]
+
+    y = HORIZON + depth * (ROAD_BOTTOM - HORIZON)
+    x = lane_x(ob["lane"], depth)
+
+    scale = .18 + depth * 1.05
+    ww, hh = OB_SIZES[ob["type"]]
+
+    w = max(8, int(ww * scale))
+    h = max(8, int(hh * scale))
+
+    return x, y, w, h
+
+
+def obstacle_hitbox(ob):
+    x, y, w, h = obstacle_geometry(ob)
+
+    rect = pygame.Rect(int(x - w / 2), int(y - h / 2), w, h)
+
+    # 살짝 관대하게 (눈에 보이는 크기보다 20% 작게)
+    return rect.inflate(-int(w * .2), -int(h * .2))
+
+
+def player_hitbox():
+    # 캐릭터 발 근처(스프라이트 아래쪽)가 실제로 부딪히는 영역
+    return pygame.Rect(int(player_x - 23), PLAYER_Y - 40, 46, 50)
+
+
+def draw_obstacle(ob):
+    x, y, w, h = obstacle_geometry(ob)
+    scale = .18 + ob["depth"] * 1.05
+
+    pygame.draw.ellipse(
+        screen,
+        (90, 70, 90),
+        (
+            int(x - w * .45),
+            int(y - h * .1),
+            max(3, int(w * .9)),
+            max(3, int(h * .2))
+        )
+    )
+
+    pygame.draw.rect(
+        screen,
+        OB_COLORS[ob["type"]],
+        (int(x - w / 2), int(y - h / 2), w, h),
+        border_radius=max(2, int(4 * scale))
+    )
+
+    pygame.draw.rect(
+        screen,
+        (255, 235, 245),
+        (
+            int(x - w / 2 + 3),
+            int(y - h / 2 + 3),
+            max(2, w - 6),
+            max(2, h // 5)
+        )
+    )
+
+
+def draw_actors():
+    """캐릭터보다 뒤(위)에 있는 장애물 -> 캐릭터 -> 앞(아래)에 있는 장애물 순서로 그립니다."""
+    behind = []
+    front = []
+
+    for ob in obstacles:
+        y = HORIZON + ob["depth"] * (ROAD_BOTTOM - HORIZON)
+
+        if y > PLAYER_Y:
+            front.append(ob)
+        else:
+            behind.append(ob)
+
+    for ob in behind:
+        draw_obstacle(ob)
+
+    draw_pixel_person(int(player_x), PLAYER_Y, 1.45)
+
+    for ob in front:
+        draw_obstacle(ob)
+
+
+def decorations():
+    for x, y, r in [
+        (70, 100, 10),
+        (1030, 130, 13),
+        (110, 630, 12),
+        (990, 620, 9),
+        (950, 75, 7),
+        (150, 150, 6)
+    ]:
+        pygame.draw.circle(screen, (255, 202, 222), (x, y), r)
+
+
+# ==========================================
+# 시작 화면
+# ==========================================
+
+def draw_coin_badge(cx, cy, label):
+    """코인 아이콘 + 문구가 들어간 둥근 안내 배지"""
+    label_w = SMALL.size(label)[0]
+    box = pygame.Rect(0, 0, label_w + 64, 32)
+    box.center = (cx, cy)
+
+    pygame.draw.rect(screen, (255, 244, 205), box, border_radius=16)
+    pygame.draw.rect(screen, (240, 190, 70), box, 2, border_radius=16)
+
+    coin_x = box.x + 22
+    pygame.draw.circle(screen, (255, 205, 70), (coin_x, cy), 10)
+    pygame.draw.circle(screen, (214, 160, 30), (coin_x, cy), 10, 2)
+
+    text(label, SMALL, (170, 110, 10), box.x + 40, cy - SMALL.get_height() // 2)
+
+
+def draw_start():
+    screen.fill(PALE)
+    decorations()
+
+    panel(
+        pygame.Rect(90, 55, 920, 610),
+        WHITE,
+        (255, 194, 216),
+        30,
+        4
+    )
+
+    text("강남대 탈출", TITLE, DARK_PINK, 550, 145, True)
+
+    text(
+        "최웅 교수님과 함께하는 대탈출!",
+        FONT,
+        INK,
+        550, 215, True
+    )
+
+    draw_coin_badge(550, 243, f"탈출 성공 시 {COIN_REWARD_WIN} 코인 획득!")
+
+    panel(
+        pygame.Rect(365, 260, 370, 210),
+        (255, 239, 246),
+        (255, 211, 227),
+        24,
+        3
+    )
+
+    draw_pixel_person(550, 440, 1.35)
+
+    text(
+        "강남대학교에서 무사히 탈출하세요!",
+        SMALL,
+        PURPLE,
+        550, 500, True
+    )
+
+    button(pygame.Rect(405, 545, 290, 70), "▶ 게임 시작")
+
+    text(
+        "← → 방향키 또는 A / D 로 장애물을 피하세요",
+        SMALL,
+        INK,
+        550, 635, True
+    )
+
+
+# ==========================================
+# 로딩 화면
+# ==========================================
+
+def draw_loading(progress):
+    screen.fill(PALE)
+    decorations()
+
+    panel(pygame.Rect(150, 75, 800, 570))
+
+    text("강남대 탈출", TITLE, DARK_PINK, 550, 160, True)
+
+    draw_pixel_person(550, 430, 1.5)
+
+    text(
+        "최웅 교수님이 탈출을 준비하고 있습니다...",
+        SMALL,
+        INK,
+        550, 490, True
+    )
+
+    pygame.draw.rect(
+        screen,
+        (255, 225, 237),
+        (280, 540, 540, 28),
+        border_radius=12
+    )
+
+    pygame.draw.rect(
+        screen,
+        DARK_PINK,
+        (280, 540, int(540 * progress), 28),
+        border_radius=12
+    )
+
+    text(
+        f"LOADING... {int(progress * 100)}%",
+        SMALL,
+        PURPLE,
+        550, 600, True
+    )
+
+
+# ==========================================
+# 게임 종료 화면
+# ==========================================
+
+def draw_end(won, distance, reward=0):
+    screen.fill(PALE)
+    decorations()
+
+    panel(pygame.Rect(155, 75, 790, 570))
+
+    text(
+        "탈출 성공!" if won else "탈출 실패!",
+        TITLE,
+        DARK_PINK,
+        550, 190, True
+    )
+
+    text(
+        "최웅 교수님이 무사히 탈출했습니다!"
+        if won else "아쉽지만 다시 도전해 보세요.",
+        SMALL,
+        INK,
+        550, 275, True
+    )
+
+    panel(
+        pygame.Rect(370, 330, 360, 100),
+        (255, 239, 246),
+        (255, 211, 227),
+        18,
+        2
+    )
+
+    if reward > 0:
+        label = f"+{reward} 코인 획득!"
+        label_w = SMALL.size(label)[0]
+        coin_x = 550 - label_w // 2 - 16
+
+        pygame.draw.circle(screen, (255, 205, 70), (coin_x, 304), 10)
+        pygame.draw.circle(screen, (214, 160, 30), (coin_x, 304), 10, 2)
+        text(label, SMALL, (214, 150, 20), 550 + 12, 304, True)
+
+    text("최종 기록", SMALL, PURPLE, 550, 355, True)
+    text(f"{int(distance)}m", BIG, DARK_PINK, 550, 400, True)
+
+    button(pygame.Rect(405, 465, 290, 65), "R 다시 도전하기")
+    button(pygame.Rect(405, 550, 290, 65), "메인 화면으로")
+
+
+# ==========================================
+# 게임 초기화
+# ==========================================
+
+def reset():
+    global player_x, health, distance, obstacles
+    global spawn_timer, game_speed
+    global game_state, speech, speech_timer
+    global road_scroll, decor_scroll, fade_in
+
+    player_x = 550.0
+    health = 5
+    distance = 0.0
+    obstacles = []
+
+    spawn_timer = 0.0
+    game_speed = .42
+
+    speech = ""
+    speech_timer = 0.0
+
+    road_scroll = 0.0
+    decor_scroll = 0.0
+
+    fade_in = FADE_IN_TIME
+
+    game_state = "playing"
+
+
+player_x = 550.0
+health = 5
+distance = 0.0
+obstacles = []
+
+spawn_timer = 0.0
+game_speed = .42
+
+road_scroll = 0.0
+decor_scroll = 0.0
+
+speech = ""
+speech_timer = 0.0
+
+game_state = "loading"
+
+loading_progress = 0.0
+loading_time = 0.0
+
+won = False
+
+
+# ==========================================
+# 메인 프로그램 연동
+# ==========================================
+
+class Game:
+    def __init__(self, game_screen, on_reward=None):
+        global screen, intro_elapsed, ending_elapsed, fade_in
+        global player_x, health, distance, obstacles, spawn_timer, game_speed
+        global road_scroll, decor_scroll, speech, speech_timer
+        global game_state, loading_progress, loading_time, won
+
+        screen = game_screen
+        load_assets()
+
+        self.running = True
+        self.return_to_room = False
+
+        # 코인: 메인 프로그램에서 읽어 가거나(on_reward 콜백) 직접 확인할 수 있습니다.
+        self.on_reward = on_reward
+        self.coins_earned = 0   # 이번에 Game이 켜져 있는 동안 얻은 총 코인
+        self.last_reward = 0    # 가장 최근 판에서 받은 코인
+
+        intro_elapsed = 0.0
+        ending_elapsed = 0.0
+        fade_in = 0.0
+        player_x = 550.0
+        health = 5
+        distance = 0.0
+        obstacles = []
+        spawn_timer = 0.0
+        game_speed = .42
+        road_scroll = 0.0
+        decor_scroll = 0.0
+        speech = ""
+        speech_timer = 0.0
+        game_state = "loading"
+        loading_progress = 0.0
+        loading_time = 0.0
+        won = False
+
+    def handle(self, event):
+        global intro_elapsed, game_state
+
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                if game_state == "start":
+                    intro_elapsed = 0.0
+                    game_state = "intro"
+                elif game_state == "intro":
+                    reset()
+
+            elif event.key == pygame.K_r and game_state == "gameover":
+                reset()
+
+            elif event.key == pygame.K_ESCAPE:
+                if game_state == "playing":
+                    game_state = "paused"
+                elif game_state == "paused":
+                    game_state = "playing"
+
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if game_state == "start":
+                if pygame.Rect(405, 545, 290, 70).collidepoint(event.pos):
+                    intro_elapsed = 0.0
+                    game_state = "intro"
+
+            elif game_state == "gameover":
+                if pygame.Rect(405, 465, 290, 65).collidepoint(event.pos):
+                    reset()
+                elif pygame.Rect(405, 550, 290, 65).collidepoint(event.pos):
+                    self.return_to_room = True
+                    self.running = False
+                    return False
+
+        return True
+
+    def give_reward(self, amount):
+        """탈출 성공 보상을 한 번 지급합니다."""
+        self.last_reward = amount
+        self.coins_earned += amount
+
+        if self.on_reward is not None:
+            self.on_reward(amount)
 
     def update(self, dt):
-        if self.show_person:
-            if not self.interactions.update(dt):
-                self.person.update(dt)
-            p = self.person                                   # 방 밖으로 못 나가게 한 번 더 고정
-            p.pos[0] = min(max(p.pos[0], 0.3), NX - 0.3)
-            p.pos[1] = min(max(p.pos[1], 0.3), NY - 0.3)
+        global intro_elapsed, ending_elapsed, game_state, fade_in
+        global loading_progress, loading_time, player_x, health, distance
+        global obstacles, spawn_timer, game_speed, speech, speech_timer
+        global won
 
-    # === 가구 그리기와 캐릭터 앞뒤 순서 시작 ===
-    def draw_img(self, screen, name):
-        screen.blit(self.img[name], IMG_POS[name])
+        if game_state == "loading":
+            loading_progress = min(1, loading_progress + dt * .65)
+            draw_loading(loading_progress)
+            if loading_progress >= 1:
+                loading_time += dt
+                if loading_time > .25:
+                    game_state = "start"
 
-    def person_over(self):
-        """걸어다닐 때 캐릭터를 그 가구보다 위(앞)에 그려야 하는 가구 이름들: 냉장고 근처, 샤워·볼일 직후"""
-        ic = self.interactions
-        if ic.action is not None or ic.pending_action:
-            return ()
-        px, py = self.person.pos
-        names = []
-        fr = OBST.get("fridge")
-        if fr and fr[0] - 0.9 <= px <= fr[2] + 0.9 and fr[1] - 0.9 <= py <= fr[3] + 0.9:
-            names.append("fridge")
-        gl = DEPTH_RECT.get("glass")
-        if gl and "shower_base" in self.img and gl[0] - 0.8 <= px <= gl[2] + 0.8 and gl[1] - 0.8 <= py <= gl[3] + 0.8:
-            names.append("shower_base")                          # 샤워부스 근처를 걸을 때 바닥판은 캐릭터 아래
-        if gl and "glass" in self.img and gl[0] - 0.3 <= px <= gl[2] + 0.3 and gl[1] - 0.3 <= py <= gl[3] + 0.3:
-            names.append("glass")                                # 부스 안을 걸을 때는 반지하처럼 유리보다 위
-        if ic.boost:
-            (bx, by), radius, boost_names = ic.boost
-            if math.hypot(px - bx, py - by) <= radius:
-                names.extend(boost_names)
-            else:
-                ic.boost = None
-        return tuple(n for n in names if n in self.img)
+        elif game_state == "start":
+            draw_start()
 
-    def _cover(self, screen, name):
-        """가구 그림 중 캐릭터와 겹치는 부분만 캐릭터 위에 다시 그림"""
-        fx, fy = self.person.feet()
-        sw, sh = self.img_chara[(self.person.facing, 0)].get_size()
-        area = pygame.Rect(int(fx - sw // 2), int(fy - sh), sw, sh + 4)
-        rect = self.img[name].get_rect(topleft=IMG_POS[name])
-        part = area.clip(rect)
-        if part.width > 0 and part.height > 0:
-            screen.blit(self.img[name], part.topleft, (part.x - rect.x, part.y - rect.y, part.width, part.height))
+        elif game_state == "intro":
+            intro_elapsed += dt
+            draw_intro(intro_elapsed)
+            if intro_elapsed >= INTRO_DURATION:
+                reset()
 
-    def person_under(self):
-        """걸어다닐 때 캐릭터를 그 가구보다 아래(뒤)에 그려야 하는 가구: 샤워부스 안에 있을 때 유리"""
-        ic = self.interactions
-        if ic.action is not None or "glass" not in self.img or "glass" not in DEPTH_RECT:
-            return ()
-        x0, y0, x1, y1 = DEPTH_RECT["glass"]
-        px, py = self.person.pos
-        if x0 - 0.3 <= px <= x1 + 0.3 and y0 - 0.3 <= py <= y1 + 0.3:
-            return ("glass",)
-        return ()
+        elif game_state == "playing":
+            draw_background(dt)
+            keys = pygame.key.get_pressed()
+            if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+                player_x -= 360 * dt
+            if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+                player_x += 360 * dt
+            player_x = max(PLAYER_MIN, min(PLAYER_MAX, player_x))
 
-    def _partition_cover(self, screen):
-        """반지하식 그리기: 화장실 칸막이 안쪽에 있는 캐릭터는 칸막이(wall_bj_*)에 가려지게 칸막이를 겹쳐 그림"""
-        if HOUSE["key"] != "banjiha":
-            return
-        spec = self.interactions.spec()
-        px, py = spec["spot"] if spec else self.person.pos
-        if not (px < 2.45 and py < 2.45):
-            return
-        fx, fy = iso(px, py, 0)
-        sw, sh = self.img_chara[(self.person.facing, 0)].get_size()
-        area = pygame.Rect(int(fx - sw // 2), int(fy - sh), sw, sh + 4)
-        for name in IMG_KEY:
-            if not name.startswith("wall_bj") or name not in self.img:
-                continue
-            rect = self.img[name].get_rect(topleft=IMG_POS[name])
-            part = area.clip(rect)
-            if part.width > 0 and part.height > 0:
-                screen.blit(self.img[name], part.topleft, (part.x - rect.x, part.y - rect.y, part.width, part.height))
+            distance += 10 * dt
+            spawn_timer += dt
+            spawn_interval = max(.65, 1.25 - distance / 1800)
+            if spawn_timer >= spawn_interval:
+                obstacles.append({
+                    "lane": random.randint(0, 2),
+                    "depth": 0.0,
+                    "type": random.choice(["book", "desk", "cone"]),
+                    "hit": False
+                })
+                spawn_timer = 0
 
-    def _bed_cover(self, screen):
-        """반지하식 그리기: 침대 바깥쪽(뒤쪽, 화면 왼쪽)을 걷는 캐릭터는 침대에 가려지게 침대를 겹쳐 그림"""
-        if self.interactions.action is not None or "bed" not in self.img or "bed" not in OBST:
-            return
-        bx0, by0, bx1, by1 = OBST["bed"]
-        px, py = self.person.pos
-        if not (px < bx0 + 0.1 and by0 - 0.4 <= py <= by1):
-            return
-        fx, fy = self.person.feet()
-        sw, sh = self.img_chara[(self.person.facing, 0)].get_size()
-        area = pygame.Rect(int(fx - sw // 2), int(fy - sh), sw, sh + 4)
-        bed = self.img["bed"].get_rect(topleft=IMG_POS["bed"])
-        part = area.clip(bed)
-        if part.width > 0 and part.height > 0:
-            screen.blit(self.img["bed"], part.topleft, (part.x - bed.x, part.y - bed.y, part.width, part.height))
+            game_speed = .42 + distance / 1800
 
-    # === 가구 그리기와 캐릭터 앞뒤 순서 끝 ===
+            # 이동 + 충돌 판정 (화면에 그려지는 위치와 똑같은 좌표로 판정)
+            hitbox = player_hitbox()
 
-    def draw_person(self, screen):
-        p = self.person
-        fx, fy = p.feet()
-        if self.interactions.action is None:
-            screen.blit(self.img_shadow, (fx - self.img_shadow.get_width() // 2, fy - self.img_shadow.get_height() // 2))
-        if self.interactions.draw_pose(screen):
-            return
-        if p.state == "walk":
-            step = (0, 1, 0, 2)[int(p.t * 8) % 4]                  # 다리 번갈아
-            bob = round(SPR_SCALE) if step else 0
-        else:
-            step, bob = 0, 0
-        spr = self.img_chara[(p.facing, step)]
-        screen.blit(spr, (fx - spr.get_width() // 2, fy - spr.get_height() + round(SPR_SCALE) - bob))
+            for ob in obstacles[:]:
+                ob["depth"] += game_speed * dt
 
-    def draw_debug(self, screen):
-        for i in range(int(NX / 0.25) + 1):
-            for j in range(int(NY / 0.25) + 1):
-                x, y = i * 0.25, j * 0.25
-                pygame.draw.circle(screen, (80, 220, 120) if walkable(x, y) else (230, 80, 80), iso(x, y), 2)
-        for x0, y0, x1, y1 in OBST.values():
-            pygame.draw.polygon(screen, (255, 90, 90), [iso(x0, y0), iso(x1, y0), iso(x1, y1), iso(x0, y1)], 2)
-
-    def draw_rect_mode(self, screen):
-        """아파트: 바닥 물건 → 가구·칸막이·캐릭터를 영역(x,y) 앞뒤 관계로 정렬해서 뒤에서 앞으로 그림"""
-        for name in DEPTH_UNDER:
-            self.draw_img(screen, name)
-        if not self.show_person:
-            for name in DEPTH_ORDER:
-                self.draw_img(screen, name)
-            return
-        names = DEPTH_ORDER + [None]                                    # None = 캐릭터
-        px, py = self.person.pos
-        me = (px - 0.15, py - 0.15, px + 0.15, py + 0.15)
-        over = self.person_over()
-        spec = self.interactions.spec()
-        if spec:
-            if spec["prect"]:
-                me = spec["prect"]                                      # 모션 중에는 정해 둔 영역으로 앞뒤 정렬
-            over = ("shower_base",) if spec["motion"] == "shower" and "shower_base" in DEPTH_ORDER else ()
-        rects = [DEPTH_RECT[n] for n in DEPTH_ORDER] + [me]
-        order = [i for i in rect_order(rects)]
-        k = order.index(len(rects) - 1)
-        last = max([order.index(DEPTH_ORDER.index(n)) for n in over if n in DEPTH_ORDER] + [-1])
-        if last > k:                                                    # 캐릭터를 그 가구들 바로 뒤로 옮김 (=가구보다 위)
-            order.insert(last, order.pop(k))
-        for i in order:
-            if names[i] is None:
-                self.draw_person(screen)
-            else:
-                self.draw_img(screen, names[i])
-        if spec:
-            for name in spec["over"]:                                    # 동작 중 유리 등: 캐릭터 위에 겹쳐 그림 (유리보다 아래)
-                if name in self.img:
-                    self._cover(screen, name)
-
-    def draw(self, screen):
-        screen.blit(self.img_town, (0, 0))                       # 주택가 배경
-        screen.blit(self.img_bg, (0, 0))
-        if self.mirror is not None:
-            x, y = IMG_POS["sink"]
-            height = {"banjiha": 65, "apartment": 74, "house": 77}[HOUSE["key"]]
-            screen.blit(self.mirror, (x, y - height))
-        if HOUSE["depth"] == "rect":
-            self.draw_rect_mode(screen)
-        else:
-            ents = [(IMG_KEY[name], lambda name=name: self.draw_img(screen, name)) for name in IMG_KEY]
-            if self.show_person:                      # 캐릭터는 위치(x+y)로 가구와 같은 깊이 순서에 끼워 넣음
-                p = self.person
-                depth = p.pos[0] + p.pos[1] + 0.01
-                spec = self.interactions.spec()
-                if spec and spec["key"]:
-                    depth = IMG_KEY[spec["key"]] + spec["koff"]         # 의자·침대·샤워 중에는 그 가구 바로 앞/뒤
-                for name in self.person_over():                          # 냉장고 근처, 샤워·볼일 직후: 그 가구보다 위
-                    if name in IMG_KEY:
-                        depth = max(depth, IMG_KEY[name] + 0.01)
-                ents.append((depth, lambda: self.draw_person(screen)))
-            for _, fn in sorted(ents, key=lambda e: e[0]):
-                fn()
-            if self.show_person:
-                self._bed_cover(screen)
-                self._partition_cover(screen)
-        if self.img_front is not None:
-            screen.blit(self.img_front, (0, 0))                  # 마당 울타리 등: 방·가구·캐릭터보다 위
-        if self.debug:
-            self.draw_debug(screen)
-        self.interactions.draw(screen)
-        hover = self.btn_rect.collidepoint(pygame.mouse.get_pos())
-        screen.blit(self.btn_hover if hover else self.btn_img, self.btn_rect)      # 출근하기 버튼
-        furniture_hover = self.furniture_rect.collidepoint(pygame.mouse.get_pos()) or self.furniture_shop_open
-        screen.blit(self.furniture_btn_hover if furniture_hover else self.furniture_btn, self.furniture_rect)
-        self.draw_house_buttons(screen)                                            # 집 선택 버튼
-        if self.furniture_shop_open:
-            self.furniture_shop.draw(screen, self.furniture_choices)
-        if self.menu:
-            self.menu.draw(screen)                                                 # 미니게임 선택 창 (맨 위)
-
-
-# === 가구 상호작용과 바닥 클릭 이동 시작 ===
-class InteractionController:
-    """가구 상호작용 메뉴와 바닥 클릭 이동을 한곳에서 처리한다."""
-    SEAT_POS = (3.12, 3.90)
-    SHOWER_POS = (0.85, 0.85)
-    HOUSE_DESTINATIONS = {
-        "banjiha": {
-            "open": (1.15, 4.85), "sit": (3.03, 3.90), "sleep": (3.23, 1.14),
-            "toilet": (1.96, 1.00), "wash": (0.95, 1.85),
-        },
-        "apartment": {
-            "sit": (10.35, 2.7), "sleep": (2.9, 1.7), "toilet": (5.55, 2.3),
-            "wash": (5.6, 1.6), "open": (9.15, 2.55), "shower": (5.35, 0.85),
-        },
-        "house": {
-            "sit": (5.55, 2.6), "sleep": (2.9, 6.2), "toilet": (1.05, 2.25),
-            "wash": (1.0, 1.55), "open": (4.35, 2.6),
-        },
-    }
-    MENU_W, MENU_H = 150, 38
-    FURNITURE_ACTIONS = {
-        "chair": ((("앉기", "sit"),), SEAT_POS, "left"),
-        "desk_chair": ((("앉기", "desk_sit"),), (5.85, 5.9), "right"),
-        "bed": ((("자기", "sleep"),), (3.0, 1.5), "right"),
-        "shower_base": ((("샤워", "shower"),), SHOWER_POS, "left"),
-        "glass": ((("샤워", "shower"),), SHOWER_POS, "left"),
-        "toilet": ((("볼일 보기", "toilet"),), (1.5, 1.0), "right"),
-        "sink": ((("손 씻기", "wash"),), (0.95, 1.85), "up"),
-        "fridge": ((("열기", "open"),), (1.15, 5.35), "left"),
-    }
-    INTERACTIVE_OBJECTS = ("fridge", "sink", "toilet", "bed", "shower_base", "glass", "chair", "desk_chair")
-
-    def __init__(self, room):
-        self.room = room
-        self.shower_entry = (5.6, 1.55) if HOUSE["key"] == "apartment" else (1.0, 1.5)
-        self.menu_rect = None
-        self.option_rects = []
-        self.menu_options = ()
-        self.menu_destination = None
-        self.menu_facing = None
-        self.pending_action = None
-        self.pending_facing = None
-        self.walking_to_click = False
-        self.leaving_shower = False
-        self.boost = None                      # (기준점, 반지름, 가구 이름들): 샤워·볼일 직후 캐릭터를 그 가구보다 위에 그림
-        self.action = None
-        self.action_time = 0.0
-        self.marker_pos = None
-        self.marker_target = None
-        self.marker_time = 0.0
-        self.menu_font = pygame.font.SysFont("malgungothic", 18)
-        self.image_masks = {
-            name: pygame.mask.from_surface(image)
-            for name, image in room.img.items()
-        }
-        self.button_images = {}
-        for action in ("sit", "sleep", "shower", "toilet", "wash", "open"):
-            path = os.path.join("img", "ui", "button", f"btn_{action}.png")
-            try:
-                image = pygame.image.load(path).convert_alpha()
-            except (OSError, pygame.error):
-                continue
-            width, height = image.get_size()
-            scale = min(self.MENU_W / width, self.MENU_H / height)
-            size = (max(1, round(width * scale)), max(1, round(height * scale)))
-            self.button_images[action] = pygame.transform.smoothscale(image, size)
-        if "sit" in self.button_images:
-            self.button_images["desk_sit"] = self.button_images["sit"]
-
-    def _clear_marker(self):
-        self.marker_pos = None
-        self.marker_target = None
-
-    def _open_menu(self, furniture_rect, options, destination, facing):
-        self.menu_options = options
-        self.menu_destination = destination
-        self.menu_facing = facing
-        self.menu_rect = pygame.Rect(0, 0, self.MENU_W, len(options) * self.MENU_H)
-        self.menu_rect.center = furniture_rect.center
-        self.menu_rect.clamp_ip(pygame.Rect(0, 0, W, H))
-        x, y = self.menu_rect.topleft
-        self.option_rects = []
-        for i, (_, action) in enumerate(options):
-            row = pygame.Rect(x, y + i * self.MENU_H, self.MENU_W, self.MENU_H)
-            image = self.button_images.get(action)
-            rect = image.get_rect(center=row.center) if image is not None else row
-            self.option_rects.append(rect)
-
-    def _nearest_path(self, destination, start=None):
-        x, y = destination
-        candidates = [
-            (x + dx * 0.25, y + dy * 0.25)
-            for radius in range(0, 9)
-            for dx in range(-radius, radius + 1)
-            for dy in range(-radius, radius + 1)
-            if max(abs(dx), abs(dy)) == radius
-        ]
-        candidates = [
-            (min(NX - 0.3, max(0.3, px)), min(NY - 0.3, max(0.3, py)))
-            for px, py in candidates
-        ]
-        candidates = sorted(set(candidates), key=lambda point: math.hypot(point[0] - x, point[1] - y))
-        for point in candidates:
-            if walkable(*point) and not wall_between(point, destination):      # 벽 반대편 칸은 제외 (벽 뚫고 이동 방지)
-                path = plan(start or self.room.person.pos, point)
-                if path:
-                    return path
-        return None
-
-    def _move_to(self, destination, action=None, facing=None):
-        if action == "shower":
-            path = self._nearest_path(self.shower_entry)
-            if path:
-                # The enclosure is normally blocked; enter it only for the shower action.
-                path.append(destination)
-        elif self.action == "shower":
-            # 샤워 중에 다른 곳을 클릭: 샤워를 멈추고 부스 입구까지 나온 뒤 목적지로 이동
-            path = self._nearest_path(destination, tuple(self.shower_entry))
-            if path:
-                path = [tuple(self.shower_entry)] + path
-        else:
-            path = self._nearest_path(destination)
-        if not path:
-            return False
-        left_shower = self.action == "shower"
-        person = self.room.person
-        person.path = path
-        person.state = "walk"
-        self.pending_action = action
-        self.pending_facing = facing
-        self.walking_to_click = action is None
-        self.leaving_shower = False
-        self.boost = (tuple(self.shower_entry), 2.2, ("shower_base", "glass")) if left_shower else None
-        self.action = None
-        self.action_time = 0.0
-        return True
-
-    def _hit_image(self, name, pos):
-        image = self.room.img[name]
-        rect = image.get_rect(topleft=IMG_POS[name])
-        if not rect.collidepoint(pos):
-            return False
-        mask = self.image_masks[name]
-        return bool(mask.get_at((pos[0] - rect.x, pos[1] - rect.y)))
-
-    def handle_click(self, pos):
-        if self.menu_rect:
-            for rect, (_, action) in zip(self.option_rects, self.menu_options):
-                if rect.collidepoint(pos):
-                    self.menu_rect = None
-                    self._move_to(self.menu_destination, action, self.menu_facing)
-                    return True
-            if self.menu_rect.collidepoint(pos):
-                self.menu_rect = None
-                return True
-            self.menu_rect = None
-
-        for name in self.INTERACTIVE_OBJECTS:
-            if name in self.room.img and self._hit_image(name, pos):
-                options, destination, facing = self.FURNITURE_ACTIONS[name]
-                action = options[0][1]
-                destination = self.HOUSE_DESTINATIONS[HOUSE["key"]].get(action, destination)
-                self._clear_marker()
-                anchor = "shower_base" if name == "glass" else name
-                furniture_rect = self.room.img[anchor].get_rect(topleft=IMG_POS[anchor])
-                self._open_menu(furniture_rect, options, destination, facing)
-                return True
-        if any(self._hit_image(name, pos) for name in IMG_POS):
-            self._clear_marker()
-            return True
-
-        sx, sy = pos
-        sum_xy = 2 * (sy - OY) / TH
-        diff_xy = 2 * (sx - OX) / TW
-        world = ((sum_xy + diff_xy) / 2, (sum_xy - diff_xy) / 2)
-        if not (0 <= world[0] <= NX and 0 <= world[1] <= NY):
-            return False
-        self._clear_marker()
-        self.marker_pos = pos
-        self.marker_time = 0.0
-        if self._move_to(world):
-            self.marker_target = tuple(self.room.person.path[-1])
-        else:
-            self._clear_marker()
-        return True
-
-    def update(self, dt):
-        self.marker_time += dt
-        if self.marker_target is not None:
-            person = self.room.person
-            arrived = math.hypot(person.pos[0] - self.marker_target[0],
-                                 person.pos[1] - self.marker_target[1]) <= 0.05
-            path_changed = person.path and tuple(person.path[-1]) != self.marker_target
-            if arrived or path_changed or not person.path:
-                self._clear_marker()
-        if self.walking_to_click or self.leaving_shower:
-            person = self.room.person
-            person.update(dt, allow_pause=False, fast=True)
-            if not person.path:
-                self.walking_to_click = False
-                self.leaving_shower = False
-            return True
-        if not self.pending_action and not self.action:
-            return False
-
-        person = self.room.person
-        if self.pending_action:
-            if person.path:
-                person.state = "walk"
-                person.update(dt, allow_pause=False, fast=True)
-            if not person.path:
-                self.action = self.pending_action
-                self.pending_action = None
-                if self.pending_facing is not None:
-                    person.facing = self.pending_facing
-                self.pending_facing = None
-                self.action_time = 0.0
-                person.state, person.timer = "idle", 1e9
-            return True
-
-        self.action_time += dt
-        person.state, person.timer = "idle", 1e9
-        if self.action in ("sleep", "shower", "wash", "open", "toilet"):
-            duration = {"sleep": 8.0, "shower": 5.0, "wash": 4.0, "open": 3.0, "toilet": 5.0}[self.action]
-            if self.action_time < duration:
-                return True
-            if self.action == "toilet":
-                self.boost = (tuple(person.pos), 1.8, ("toilet",))
-            if self.action == "shower":
-                self.boost = (tuple(self.shower_entry), 2.2, ("shower_base", "glass"))
-                self.action = None
-                person.path = [self.shower_entry]
-                person.state = "walk"
-                self.leaving_shower = True
-                return True
-            self.action = None
-            person.idle(1.0)
-        return True
-
-    def spec(self):
-        """지금 하는 가구 동작의 자리 정보 (ACT_SPECS). 동작 중이 아니면 None"""
-        if not self.action:
-            return None
-        return ACT_SPECS.get(HOUSE["key"], {}).get(self.action)
-
-    def draw_pose(self, screen):
-        spec = self.spec()
-        if spec is None:
-            return False
-        room = self.room
-        n, sec, ax, ay = MOTIONS[spec["motion"]]
-        spr = room.img_motion[(spec["motion"], int(self.action_time / sec) % n, spec["mirror"])]
-        if spec["mirror"]:
-            ax = spr.get_width() / SPR_SCALE - ax
-        if spec["shadow"]:
-            fx, fy = iso(spec["spot"][0], spec["spot"][1], 0)
-            screen.blit(room.img_shadow, (fx - room.img_shadow.get_width() // 2, fy - room.img_shadow.get_height() // 2))
-        sx, sy = iso(spec["spot"][0], spec["spot"][1], spec["z"])
-        screen.blit(spr, (round(sx - ax * SPR_SCALE), round(sy - ay * SPR_SCALE) + round(SPR_SCALE)))
-        if spec["back"]:                                      # 등받이만 캐릭터 위에 다시 그림 (등받이 앞 / 나머지 의자 뒤)
-            name, side, ratio = spec["back"]
-            im = room.img[name]
-            w, h = im.get_size()
-            cx = round(w * 0.42) if side == "right" else 0
-            cw = w - cx if side == "right" else round(w * 0.58)
-            screen.blit(im, (IMG_POS[name][0] + cx, IMG_POS[name][1]), (cx, 0, cw, round(h * ratio)))
-        return True
-
-    def draw(self, screen):
-        if self.marker_pos:
-            x, y = self.marker_pos
-            pulse = round(abs(math.sin(self.marker_time * 5)) * 2)
-            pygame.draw.ellipse(screen, (255, 245, 125), (x - 11 - pulse, y - 5 - pulse, 22 + pulse * 2, 10 + pulse * 2), 2)
-            pygame.draw.circle(screen, (255, 255, 220), (x, y), 3)
-        if self.menu_rect:
-            mouse = pygame.mouse.get_pos()
-            for rect, (label, action) in zip(self.option_rects, self.menu_options):
-                image = self.button_images.get(action)
-                if image is not None:
-                    screen.blit(image, rect.topleft)
+                if ob["depth"] > 1.15:
+                    obstacles.remove(ob)
                     continue
-                hover = rect.collidepoint(mouse)
-                pygame.draw.rect(screen, (70, 65, 58) if hover else (45, 43, 40), rect, border_radius=5)
-                pygame.draw.rect(screen, (230, 220, 200), rect, 1, border_radius=5)
-                text = self.menu_font.render(label, True, (255, 255, 245))
-                screen.blit(text, text.get_rect(center=rect.center))
 
+                if not ob["hit"] and hitbox.colliderect(obstacle_hitbox(ob)):
+                    health -= 1
+                    ob["hit"] = True
+                    speech = "곤니찌와"
+                    speech_timer = 1.0
 
-# === 가구 상호작용과 바닥 클릭 이동 끝 ===
+            draw_actors()
 
-def main():
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))     # 어디서 실행해도 img 폴더를 찾도록
-    pygame.init()
-    pygame.display.set_caption("Isometric Room")
-    screen = pygame.display.set_mode((W, H))
-    clock = pygame.time.Clock()
-    room = Room()
-    running = True
-    while running:
-        dt = min(clock.tick(FPS) / 1000.0, 0.05)
-        for e in pygame.event.get():
-            if room.menu:                                         # 미니게임 선택 창이 열려 있으면 입력은 그쪽으로
-                act = room.menu.handle(e)
-                if act == "quit":
-                    running = False
-                elif act == "close":
-                    room.menu = None
-                elif act:                                         # ("play", 게임)
-                    screen, quit_all = play_minigame(screen, act[1])
-                    room.menu.down = None
-                    if quit_all:
-                        running = False
-                    break                                         # 게임 중에 쌓인 이벤트는 버림
-                continue
-            if e.type == pygame.QUIT:
-                running = False
-            elif room.furniture_shop_open:
-                if room.furniture_shop.handle(e, room):
-                    room.furniture_shop_open = False
-            elif e.type == pygame.KEYDOWN:
-                if e.key == pygame.K_ESCAPE:
-                    running = False
-                elif e.key == pygame.K_F1:
-                    room.debug = not room.debug
-                elif e.key == pygame.K_p:
-                    room.show_person = not room.show_person
-                elif e.key == pygame.K_g:
-                    room.menu = MiniGameMenu()
-                elif e.key in (pygame.K_1, pygame.K_2, pygame.K_3):
-                    room.set_house(HOUSES[e.key - pygame.K_1]["key"])
-            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-                if room.btn_rect.collidepoint(e.pos):
-                    room.menu = MiniGameMenu()
-                elif room.furniture_rect.collidepoint(e.pos):
-                    room.house_open = False
-                    room.interactions.menu_rect = None
-                    room.furniture_shop_open = True
-                elif room.sel_rect.collidepoint(e.pos):
-                    room.house_open = not room.house_open                   # 집 선택 목록 열기/닫기
-                elif room.house_button_at(e.pos):
-                    room.set_house(room.house_button_at(e.pos))
-                    room.house_open = False
-                else:
-                    room.house_open = False
-                    room.interactions.handle_click(e.pos)
-        room.update(dt)
-        if room.menu:
-            room.menu.update(dt)
-        room.draw(screen)
-        pygame.display.flip()
-    pygame.quit()
-    sys.exit()
+            if 500 <= distance < 510 and speech_timer <= 0:
+                speech = "아리가또!"
+                speech_timer = 1.2
+            if speech_timer > 0:
+                bubble = pygame.Rect(int(player_x + 25), 390, 210, 48)
+                pygame.draw.ellipse(screen, WHITE, bubble)
+                pygame.draw.ellipse(screen, (255, 190, 215), bubble, 2)
+                text(speech, SMALL, INK, bubble.centerx, bubble.centery, True)
+                speech_timer -= dt
 
+            panel(pygame.Rect(20, 12, 1060, 90), WHITE, (255, 194, 216), 18, 2)
+            text(f"DISTANCE  {int(distance)}m", SMALL, PURPLE, 45, 25)
+            pygame.draw.rect(screen, (255, 225, 237), (45, 65, 400, 15), border_radius=7)
+            pygame.draw.rect(screen, DARK_PINK, (45, 65, int(400 * min(distance / 1000, 1)), 15), border_radius=7)
+            text("HEALTH", SMALL, PURPLE, 850, 25)
+            for i in range(5):
+                heart(950 + i * 23, 67, 18, RED if i < health else (235, 220, 226))
 
-if __name__ == "__main__":
-    main()
+            if health <= 0:
+                won = False
+                game_state = "gameover"
+            elif distance >= 1000:
+                won = True
+                self.give_reward(COIN_REWARD_WIN)
+                ending_elapsed = 0.0
+                game_state = "ending"
+
+        elif game_state == "ending":
+            ending_elapsed += dt
+            draw_ending(ending_elapsed)
+            if ending_elapsed >= ENDING_DURATION:
+                fade_in = FADE_IN_TIME
+                game_state = "gameover"
+
+        elif game_state == "paused":
+            draw_background(0)
+            draw_actors()
+            panel(pygame.Rect(300, 250, 500, 220))
+            text("일시정지", TITLE, DARK_PINK, 550, 330, True)
+            text("ESC 키를 누르면 계속합니다", SMALL, INK, 550, 405, True)
+
+        elif game_state == "gameover":
+            draw_end(won, distance, self.last_reward if won else 0)
+
+        # 게임 시작 / 결과 화면이 검은 화면에서 부드럽게 밝아지도록
+        if fade_in > 0:
+            fade_in = max(0.0, fade_in - dt)
+
+            overlay = pygame.Surface((W, H))
+            overlay.fill((0, 0, 0))
+            overlay.set_alpha(int(255 * smoothstep(fade_in / FADE_IN_TIME)))
+            screen.blit(overlay, (0, 0))
+
+    def draw(self):
+        # 기존 게임 함수들이 update() 안에서 화면을 그리므로 별도 렌더링은 필요하지 않습니다.
+        pass
