@@ -18,10 +18,14 @@ from functools import lru_cache
 from pathlib import Path
 
 import pygame
+
+BASE_DIR = Path(__file__).resolve().parent
+RENDER_DIR = str(BASE_DIR / "render")                 # 캐릭터·액세서리 그리기 코드 폴더
+if RENDER_DIR not in sys.path:
+    sys.path.insert(0, RENDER_DIR)
 import accessory_render
 
 # === 연구하기 버튼: 승급 관련 파일은 src/career 폴더에 그대로 둡니다. ===
-BASE_DIR = Path(__file__).resolve().parent
 CAREER_DIR = str(BASE_DIR / "career")
 if CAREER_DIR not in sys.path:
     sys.path.insert(0, CAREER_DIR)
